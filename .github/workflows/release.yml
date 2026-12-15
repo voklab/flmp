@@ -1,0 +1,162 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag matching Cargo.toml version (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-macos:
+    name: Verify & Package macOS (.dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify release tag matches Cargo.toml version
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: Invalid release tag format." >&2
+            exit 1
+          fi
+          EXPECTED="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [[ "$RELEASE_TAG" != "$EXPECTED" ]]; then
+            echo "Error: Release tag '$RELEASE_TAG' does not match Cargo.toml version '$EXPECTED'." >&2
+            exit 1
+          fi
+
+      - name: Run Python & Rust test suites
+        run: |
+          python -B -m unittest scripts/tests/test_controller.py -v
+          cargo test --workspace --locked
+
+      - name: Package FLMP.app and DMG
+        run: ./packaging/macos/build_dmg.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-dmg
+          path: dist/macos/FLMP-macos-*
+
+  build-windows:
+    name: Verify & Package Windows 11 (.zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Python & Rust test suites
+        run: |
+          python -B -m unittest scripts/tests/test_controller.py -v
+          cargo test --workspace --locked
+
+      - name: Package FLMP.exe and portable ZIP
+        shell: pwsh
+        run: .\packaging\windows\build_windows.ps1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-zip
+          path: dist/windows/FLMP-windows-*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256-pinned Homebrew Cask & Scoop manifests
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          VER="${RELEASE_TAG#v}"
+          MAC_SHA="$(awk '{print $1}' release-assets/FLMP-macos-arm64.dmg.sha256)"
+          WIN_SHA="$(awk '{print $1}' release-assets/FLMP-windows-x64.zip.sha256)"
+          cat > release-assets/flmp.rb <<EOF
+          cask "flmp" do
+            version "${VER}"
+            sha256 "${MAC_SHA}"
+
+            url "https://github.com/voklab/flmp/releases/download/${RELEASE_TAG}/FLMP-macos-arm64.dmg"
+            name "FLMP (FlowLink MultiPlayer)"
+            desc "Real-time peer-to-peer multiplayer collaboration for FL Studio"
+            homepage "https://github.com/voklab/flmp"
+
+            depends_on arch: :arm64
+            depends_on macos: ">= :sonoma"
+
+            app "FLMP.app"
+          end
+          EOF
+          cat > release-assets/flmp.json <<EOF
+          {
+            "version": "${VER}",
+            "description": "FLMP (FlowLink MultiPlayer): Real-time peer-to-peer multiplayer collaboration for FL Studio",
+            "homepage": "https://github.com/voklab/flmp",
+            "license": "MIT OR Apache-2.0",
+            "architecture": {
+              "64bit": {
+                "url": "https://github.com/voklab/flmp/releases/download/${RELEASE_TAG}/FLMP-windows-x64.zip",
+                "hash": "${WIN_SHA}",
+                "extract_dir": "FLMP"
+              }
+            },
+            "bin": "FLMP.exe",
+            "shortcuts": [["FLMP.exe", "FLMP"]]
+          }
+          EOF
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: "FLMP ${{ github.event.inputs.tag || github.ref_name }}"
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            ### Download FLMP (FlowLink MultiPlayer)
+            - **Windows 11 (25H2+):** Download **`FLMP-windows-x64.zip`**, extract the `FLMP` folder anywhere, and open **`FLMP.exe`** *(checksum in `FLMP-windows-x64.zip.sha256`; Scoop manifest in `flmp.json`)*.
+            - **macOS 14+ (Apple Silicon):** Download **`FLMP-macos-arm64.dmg`**, drag **`FLMP`** to **Applications**, and open it *(checksum in `FLMP-macos-arm64.dmg.sha256`; Homebrew Cask in `flmp.rb`)*.
+            - Requires **FL Studio 2026.2 or newer**.
+            - *Note:* Community builds are unsigned open-source previews (not yet Authenticode or Apple Developer ID notarized). Verify the `.sha256` checksum from this page if your OS prompts on first launch.
+          files: |
+            release-assets/FLMP-macos-*.dmg
+            release-assets/FLMP-macos-*.dmg.sha256
+            release-assets/FLMP-windows-x64.zip
+            release-assets/FLMP-windows-x64.zip.sha256
+            release-assets/flmp.rb
+            release-assets/flmp.json

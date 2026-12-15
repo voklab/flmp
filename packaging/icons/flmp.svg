@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#1E1F25"/>
+      <stop offset="48%" stop-color="#0D0E11"/>
+      <stop offset="100%" stop-color="#070709"/>
+    </linearGradient>
+    <radialGradient id="beaconGlow" cx="76%" cy="24%" r="48%">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#10B981" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="40%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="whiteFlow" x1="0" y1="0" x2="0.2" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#DFE1E7"/>
+    </linearGradient>
+    <linearGradient id="emeraldLink" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5EEAD4"/>
+      <stop offset="42%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <radialGradient id="ledLens" cx="38%" cy="38%" r="62%">
+      <stop offset="0%" stop-color="#ECFDF5"/>
+      <stop offset="38%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Anodized Carbon-Glass Squircle -->
+  <rect x="56" y="56" width="912" height="912" rx="206" fill="url(#bg)"/>
+  <rect x="56" y="56" width="912" height="912" rx="206" fill="url(#beaconGlow)"/>
+  <rect x="60" y="60" width="904" height="904" rx="202" fill="none" stroke="url(#rim)" stroke-width="7"/>
+
+  <!-- Etched Acoustic Radar Rings -->
+  <circle cx="776" cy="248" r="124" fill="none" stroke="#34D399" stroke-opacity="0.10" stroke-width="2.5"/>
+  <circle cx="776" cy="248" r="204" fill="none" stroke="#34D399" stroke-opacity="0.07" stroke-width="2.5"/>
+  <circle cx="776" cy="248" r="292" fill="none" stroke="#34D399" stroke-opacity="0.045" stroke-width="2.5"/>
+
+  <!-- Scaled-Up Sculpted White Upper Flow Bar -->
+  <path d="M 232 712 L 232 322 A 74 74 0 0 1 306 248 L 632 248"
+        fill="none" stroke="url(#whiteFlow)" stroke-width="98" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="232" y1="444" x2="468" y2="444"
+        stroke="url(#whiteFlow)" stroke-width="98" stroke-linecap="round"/>
+
+  <!-- Scaled-Up Sculpted Emerald Interlocking Link Bar -->
+  <path d="M 776 412 L 776 702 A 74 74 0 0 1 702 776 L 392 776"
+        fill="none" stroke="url(#emeraldLink)" stroke-width="98" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="556" y1="580" x2="776" y2="580"
+        stroke="url(#emeraldLink)" stroke-width="98" stroke-linecap="round"/>
+
+  <!-- Hardware Console Sync Beacon -->
+  <circle cx="776" cy="248" r="68" fill="none" stroke="#6EE7B7" stroke-opacity="0.42" stroke-width="3"/>
+  <circle cx="776" cy="248" r="52" fill="url(#ledLens)"/>
+</svg>

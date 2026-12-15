@@ -1,0 +1,16 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.ps1 text eol=lf
+*.py text eol=lf
+*.pyscript text eol=lf
+*.plist text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.dll binary
+*.winmd binary
+*.pri binary
+*.ico binary
+*.icns binary
+*.png binary

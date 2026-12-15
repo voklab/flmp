@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>FLMP</string>
+    <key>CFBundleDisplayName</key>
+    <string>FLMP — FlowLink MultiPlayer</string>
+    <key>CFBundleIdentifier</key>
+    <string>app.flowlink.flmp</string>
+    <key>CFBundleIconFile</key>
+    <string>FLMP</string>
+    <key>CFBundleVersion</key>
+    <string>0.1.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleExecutable</key>
+    <string>flmp</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>FLMP installs its FL Studio controller and piano roll scripts inside Documents/Image-Line/FL Studio/Settings.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>FLMP connects directly to collaborators on your local network without cloud servers.</string>
+</dict>
+</plist>

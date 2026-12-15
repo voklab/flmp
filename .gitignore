@@ -1,0 +1,10 @@
+/target
+/dist
+**/*.rs.bk
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.flmp-test/

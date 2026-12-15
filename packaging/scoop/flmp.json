@@ -1,0 +1,30 @@
+{
+  "version": "0.1.0",
+  "description": "FLMP (FlowLink MultiPlayer): Real-time peer-to-peer multiplayer collaboration for FL Studio",
+  "homepage": "https://github.com/voklab/flmp",
+  "license": "MIT OR Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/voklab/flmp/releases/download/v0.1.0/FLMP-windows-x64.zip",
+      "extract_dir": "FLMP"
+    }
+  },
+  "bin": "FLMP.exe",
+  "shortcuts": [
+    [
+      "FLMP.exe",
+      "FLMP"
+    ]
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/voklab/flmp/releases/download/v$version/FLMP-windows-x64.zip",
+        "hash": {
+          "url": "$url.sha256"
+        }
+      }
+    }
+  }
+}

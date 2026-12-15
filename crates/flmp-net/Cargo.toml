@@ -1,0 +1,23 @@
+[package]
+name = "flmp-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+
+[dependencies]
+bytes.workspace = true
+data-encoding.workspace = true
+flmp-protocol = { path = "../flmp-protocol" }
+iroh.workspace = true
+postcard.workspace = true
+rand.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+flmp-assets = { path = "../flmp-assets" }

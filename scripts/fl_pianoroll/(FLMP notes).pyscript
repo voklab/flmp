@@ -1,0 +1,128 @@
+"""FLMP Tier-2 Piano Roll note sync script.
+
+Reads `flmp_request.json` from the `Piano roll scripts` folder, validates all incoming
+notes before replacing notes of the active piano roll, and writes the resulting note list
+to `flmp_reply.json`. Omits `createDialog` so it runs headlessly with no modal popup.
+"""
+
+import json
+import math
+import sys
+import time
+
+import flpianoroll as flp
+
+FIELDS = (
+    "number",
+    "time",
+    "length",
+    "group",
+    "pan",
+    "velocity",
+    "release",
+    "color",
+    "fcut",
+    "fres",
+    "pitchofs",
+    "slide",
+    "porta",
+    "muted",
+    "selected",
+    "repeats",
+)
+INT_FIELDS = ("number", "time", "length", "group", "color", "pitchofs", "repeats")
+FLOAT_FIELDS = ("pan", "velocity", "release", "fcut", "fres")
+BOOL_FIELDS = ("slide", "porta", "muted", "selected")
+
+started = time.perf_counter()
+HERE = ""
+request = None
+cands = []
+gfile = globals().get("__file__")
+if isinstance(gfile, str) and gfile:
+    norm = gfile.replace("\\", "/")
+    if "/" in norm:
+        cands.append(norm.rsplit("/", 1)[0] + "/")
+else:
+    for entry in reversed(sys.path):
+        if isinstance(entry, str) and "Piano roll scripts" in entry:
+            cands.append(entry if entry.endswith(("/", "\\")) else entry + "/")
+    cands.append("")
+
+for _cand in cands:
+    try:
+        with open(_cand + "flmp_request.json", "r", encoding="utf-8") as handle:
+            request = json.loads(handle.read())
+        HERE = _cand
+        break
+    except Exception:
+        continue
+
+if isinstance(request, dict) and request.get("id"):
+    # Immediately clear the request file so manually clicking "Run last script" in FL Studio
+    # later can never replay a stale note replacement (`import os` is blocked in FL's sandbox).
+    try:
+        with open(HERE + "flmp_request.json", "w", encoding="utf-8") as clear_handle:
+            clear_handle.write("{}")
+    except Exception:
+        pass
+
+    try:
+        replacement = request.get("notes")
+        if replacement is not None:
+            # Build and validate every Note object BEFORE clearing existing pattern notes,
+            # so any malformed row aborts safely without touching the producer's melody.
+            built_notes = []
+            for values in replacement:
+                if not isinstance(values, list) or len(values) < len(FIELDS):
+                    raise ValueError("malformed note row")
+                note = flp.Note()
+                for field, value in zip(FIELDS, values):
+                    if value is None or not hasattr(note, field):
+                        if value is None:
+                            raise ValueError(f"null note field {field}")
+                        continue
+                    if field in INT_FIELDS:
+                        fv = float(value)
+                        if not math.isfinite(fv):
+                            raise ValueError(f"non-finite int field {field}")
+                        setattr(note, field, int(round(fv)))
+                    elif field in FLOAT_FIELDS:
+                        fv = float(value)
+                        if not math.isfinite(fv):
+                            raise ValueError(f"non-finite float field {field}")
+                        setattr(note, field, fv)
+                    elif field in BOOL_FIELDS:
+                        setattr(note, field, bool(value))
+                built_notes.append(note)
+
+            flp.score.clearNotes(True)
+            for note in built_notes:
+                flp.score.addNote(note)
+        applied_ms = round((time.perf_counter() - started) * 1000.0, 3)
+
+        notes = []
+        for index in range(flp.score.noteCount):
+            note = flp.score.getNote(index)
+            row = []
+            for field in FIELDS:
+                row.append(getattr(note, field) if hasattr(note, field) else 0)
+            notes.append(row)
+
+        reply = {
+            "id": request["id"],
+            "at": time.time(),
+            "ppq": flp.score.PPQ,
+            "count": len(notes),
+            "applied_ms": applied_ms,
+            "total_ms": round((time.perf_counter() - started) * 1000.0, 3),
+            "notes": notes,
+        }
+        with open(HERE + "flmp_reply.json", "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(reply))
+    except Exception as exc:
+        try:
+            with open(HERE + "flmp_reply.json", "w", encoding="utf-8") as handle:
+                handle.write(json.dumps({"id": str(request.get("id", "")), "error": repr(exc)}))
+        except Exception:
+            pass

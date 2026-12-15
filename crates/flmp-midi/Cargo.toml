@@ -1,0 +1,25 @@
+[package]
+name = "flmp-midi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+
+[dependencies]
+flmp-protocol = { path = "../flmp-protocol" }
+midir.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-collections.workspace = true
+windows-core.workspace = true
+windows-time.workspace = true
+winreg.workspace = true
+
+[build-dependencies]
+windows-bindgen.workspace = true

@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/flmp-protocol",
+    "crates/flmp-assets",
+    "crates/flmp-midi",
+    "crates/flmp-net",
+    "crates/flmp-daemon",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/voklab/flmp"
+description = "FlowLink MultiPlayer — fast, local-first, end-to-end encrypted real-time peer-to-peer studio collaboration."
+
+[workspace.dependencies]
+anyhow = "1.0"
+blake3 = "1.8"
+bytes = "1.10"
+clap = { version = "4.6", features = ["derive"] }
+data-encoding = "2.11"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard", "accesskit"] }
+fastcdc = "5.0"
+iroh = "1.7"
+midir = "0.11.2"
+postcard = { version = "1.2", features = ["use-std"] }
+rand = "0.9"
+rfd = "0.18"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.45", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "fs", "io-util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2.5"
+windows-collections = "0.101.0"
+windows-core = "0.101.0"
+windows-time = "0.101.0"
+windows-bindgen = "0.104.0"
+winreg = "0.56"
+zstd = "0.14"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

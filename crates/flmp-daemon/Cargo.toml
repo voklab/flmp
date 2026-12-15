@@ -1,0 +1,28 @@
+[package]
+name = "flmp-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+
+[[bin]]
+name = "flmp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+clap.workspace = true
+eframe.workspace = true
+flmp-assets = { path = "../flmp-assets" }
+flmp-midi = { path = "../flmp-midi" }
+flmp-net = { path = "../flmp-net" }
+flmp-protocol = { path = "../flmp-protocol" }
+iroh.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
