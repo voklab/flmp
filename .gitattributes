@@ -2,7 +2,7 @@
 *.sh text eol=lf
 *.ps1 text eol=lf
 *.py text eol=lf
-*.pyscript text eol=lf
+*.pyscript text eol=lf linguist-language=Python
 *.plist text eol=lf
 *.rs text eol=lf
 *.toml text eol=lf
