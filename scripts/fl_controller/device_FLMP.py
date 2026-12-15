@@ -40,6 +40,11 @@ MSG_HEARTBEAT = 0x06
 MSG_NOTE_TRIGGER = 0x07
 MSG_HIGHLIGHT_PEER = 0x08
 MSG_PIANO_ROLL_DIRTY = 0x09
+MSG_TOPOLOGY = 0x0A
+MSG_STRUCTURE_DIRTY = 0x0B
+MSG_HINT_MESSAGE = 0x0C
+MSG_TRIGGER_SAVE = 0x0D
+MSG_PROJECT_LOADED = 0x0E
 
 FLAG_NEEDS_ACK = 0x01
 
@@ -65,6 +70,8 @@ TAG_MIXER_EQ_FREQ = 22
 TAG_MIXER_EQ_BW = 23
 TAG_MIXER_ARM = 24
 TAG_MIXER_SLOTS_ENABLED = 25
+TAG_MIXER_SLOT_MUTE = 26
+TAG_MIXER_SLOT_MIX = 27
 
 TAG_CHAN_VOL = 30
 TAG_CHAN_PAN = 31
@@ -92,6 +99,7 @@ CONTINUOUS_TAGS = frozenset((
     TAG_MIXER_EQ_GAIN,
     TAG_MIXER_EQ_FREQ,
     TAG_MIXER_EQ_BW,
+    TAG_MIXER_SLOT_MIX,
     TAG_CHAN_VOL,
     TAG_CHAN_PAN,
     TAG_CHAN_PITCH,
@@ -117,6 +125,8 @@ MAX_RETRIES = 6
 PLUGIN_SCAN_CHUNK = 48
 PIANO_ROLL_DEBOUNCE_S = 0.65
 NOTE_SYNC_SUPPRESS_S = 1.40
+TOPOLOGY_POLL_INTERVAL_S = 0.55
+MAX_MIXER_TOPOLOGY_TRACKS = 64
 
 # ---- Runtime state (rebuilt cleanly whenever FL reloads scripts) ----
 _started_mono = time.monotonic()
@@ -162,6 +172,14 @@ _plugin_hot_params = {}  # (idx, slot) -> set(param_idx)
 _note_trigger = None  # dict: {stage, pattern, channel, downs, requested_at}
 _piano_roll_dirty = {}  # (pat, ch) -> last_edit_mono
 _note_sync_suppress_until = 0.0
+
+# Live structural topology tracking (detects added/removed plugins, FX slots, samples & Playlist edits)
+_last_topology = None  # (ch_count, fx_count, topo_hash)
+_last_channels_sig = []  # [(ch_type, orig_name), ...]
+_last_fx_sig = {}  # (track, slot) -> orig_name
+_last_topology_scan = 0.0
+_last_undo_count = None
+_pending_structure_hint = None  # str or None
 
 
 # ---- Pure wire encoding / decoding helpers ----
@@ -422,6 +440,180 @@ def _mixer_track_count():
         return 0
 
 
+def _mixer_slot_count():
+    try:
+        if hasattr(mixer, "getSlotCount"):
+            cnt = int(mixer.getSlotCount())
+            if 1 <= cnt <= 64:
+                return cnt
+    except Exception:
+        pass
+    return 10
+
+
+def _orig_plugin_name(idx, slot):
+    """Read immutable original plugin name (`userName=0`) so channel/slot renames never look structural."""
+    try:
+        if not plugins.isValid(idx, slot):
+            return ""
+        try:
+            name = plugins.getPluginName(idx, slot, 0)
+        except TypeError:
+            name = plugins.getPluginName(idx, slot)
+        return str(name).strip() if name else ""
+    except Exception:
+        return ""
+
+
+def _fnv1a_64_update(h, data):
+    for b in data:
+        h ^= b
+        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def _compute_topology():
+    """Return ((ch_count, fx_count, topo_hash), channels_sig, fx_sig)."""
+    ch_count = _channel_count()
+    channels_sig = []
+    h = 0xCBF29CE484222325
+    for ch in range(ch_count):
+        ctype = -1
+        try:
+            ctype = int(channels.getChannelType(ch, True))
+        except Exception:
+            pass
+        pname = _orig_plugin_name(ch, -1) if ctype == getattr(midi, "CT_GenPlug", 2) else ""
+        channels_sig.append((ctype, pname))
+        rec = f"C:{ch}:{ctype}:{pname}\n".encode("utf-8", "ignore")
+        h = _fnv1a_64_update(h, rec)
+
+    mx_limit = min(_mixer_track_count(), MAX_MIXER_TOPOLOGY_TRACKS)
+    slot_limit = _mixer_slot_count()
+    fx_sig = {}
+    for t in range(mx_limit):
+        for s in range(slot_limit):
+            try:
+                if plugins.isValid(t, s):
+                    pname = _orig_plugin_name(t, s)
+                    fx_sig[(t, s)] = pname
+                    rec = f"F:{t}:{s}:{pname}\n".encode("utf-8", "ignore")
+                    h = _fnv1a_64_update(h, rec)
+            except Exception:
+                pass
+    if h == 0:
+        h = 1
+    return ((ch_count & 0xFFFF, len(fx_sig) & 0xFFFF, h), channels_sig, fx_sig)
+
+
+def _send_topology(topo):
+    ch_count, fx_count, topo_hash = topo
+    payload = struct.pack("<HHQ", ch_count, fx_count, topo_hash)
+    _send_sysex(MSG_TOPOLOGY, payload, reliable=True)
+
+
+def _send_structure_dirty(topo, summary):
+    ch_count, fx_count, topo_hash = topo
+    enc = summary.encode("utf-8")[:120].decode("utf-8", "ignore").encode("utf-8")
+    payload = struct.pack("<HHQB", ch_count, fx_count, topo_hash, len(enc)) + enc
+    _send_sysex(MSG_STRUCTURE_DIRTY, payload, reliable=True)
+
+
+def _describe_topology_diff(prev_ch, new_ch, prev_fx, new_fx, fallback_hint):
+    if fallback_hint:
+        return fallback_hint
+    if len(new_ch) > len(prev_ch):
+        idx = len(new_ch) - 1
+        ctype, pname = new_ch[idx]
+        if pname:
+            return f"Added {pname}"
+        if ctype in (getattr(midi, "CT_Sampler", 0), getattr(midi, "CT_AudioClip", 4)):
+            try:
+                cname = channels.getChannelName(idx, True)
+                if cname:
+                    return f"Added sample {cname}"
+            except Exception:
+                pass
+            return "Added audio sample"
+        return f"Added channel #{idx + 1}"
+    if len(new_ch) < len(prev_ch):
+        return "Removed a channel"
+    for i, (old_c, new_c) in enumerate(zip(prev_ch, new_ch)):
+        if old_c != new_c:
+            _, pname = new_c
+            return f"Replaced Ch #{i + 1} with {pname}" if pname else f"Replaced Ch #{i + 1}"
+    for key, pname in new_fx.items():
+        if key not in prev_fx:
+            t, _s = key
+            label = pname if pname else "FX"
+            return f"Added {label} on Mixer {t}"
+    for key, pname in prev_fx.items():
+        if key not in new_fx:
+            t, _s = key
+            label = pname if pname else "FX"
+            return f"Removed {label} on Mixer {t}"
+    for key, pname in new_fx.items():
+        if prev_fx.get(key) != pname:
+            t, _s = key
+            return f"Changed FX on Mixer {t} to {pname or 'plugin'}"
+    return "Updated project structure"
+
+
+def _seed_topology_baseline():
+    global _last_topology, _last_channels_sig, _last_fx_sig, _last_undo_count, _pending_structure_hint
+    topo, ch_sig, fx_sig = _compute_topology()
+    _last_topology = topo
+    _last_channels_sig = ch_sig
+    _last_fx_sig = fx_sig
+    _pending_structure_hint = None
+    try:
+        if hasattr(general, "getUndoHistoryCount"):
+            _last_undo_count = int(general.getUndoHistoryCount())
+    except Exception:
+        _last_undo_count = None
+    return topo
+
+
+def _check_topology_and_playlist(now, force=False):
+    global _last_topology, _last_channels_sig, _last_fx_sig, _last_topology_scan, _last_undo_count, _pending_structure_hint
+    if not force and (now - _last_topology_scan) < TOPOLOGY_POLL_INTERVAL_S:
+        return
+    _last_topology_scan = now
+    topo, ch_sig, fx_sig = _compute_topology()
+    if _last_topology is None:
+        _last_topology = topo
+        _last_channels_sig = ch_sig
+        _last_fx_sig = fx_sig
+        _send_topology(topo)
+        return
+    if topo != _last_topology:
+        summary = _describe_topology_diff(
+            _last_channels_sig, ch_sig, _last_fx_sig, fx_sig, _pending_structure_hint
+        )
+        _pending_structure_hint = None
+        _last_topology = topo
+        _last_channels_sig = ch_sig
+        _last_fx_sig = fx_sig
+        _send_structure_dirty(topo, summary)
+        return
+    _pending_structure_hint = None
+    # Detect Playlist clip edits / audio drops via FL Studio's official undo history hint.
+    try:
+        if hasattr(general, "getUndoHistoryCount") and hasattr(general, "getUndoLevelHint"):
+            cnt = int(general.getUndoHistoryCount())
+            if _last_undo_count is None:
+                _last_undo_count = cnt
+            elif cnt != _last_undo_count:
+                _last_undo_count = cnt
+                pos = int(general.getUndoHistoryPos()) if hasattr(general, "getUndoHistoryPos") else 0
+                hint = str(general.getUndoLevelHint(pos) or "").strip()
+                low = hint.lower()
+                if any(tok in low for tok in ("playlist", "audio clip", "drop ", "add clip", "slice clip", "consolidat")):
+                    _send_structure_dirty(topo, f"Playlist: {hint[:72]}")
+    except Exception:
+        pass
+
+
 def _steps_per_beat():
     try:
         if hasattr(general, "getRecPPB") and hasattr(general, "getRecPPQ"):
@@ -605,6 +797,20 @@ def _scan_mixer_track(track):
         if hasattr(mixer, "getEqBandwidth"):
             for band in range(3):
                 _observe_local((TAG_MIXER_EQ_BW, track, band, 0), float(mixer.getEqBandwidth(track, band)))
+        if hasattr(mixer, "getPluginMuteState") or hasattr(mixer, "getPluginMixLevel"):
+            slot_count = _mixer_slot_count()
+            for slot in range(slot_count):
+                if plugins.isValid(track, slot):
+                    if hasattr(mixer, "getPluginMuteState"):
+                        _observe_local(
+                            (TAG_MIXER_SLOT_MUTE, track, slot, 0),
+                            bool(mixer.getPluginMuteState(track, slot)),
+                        )
+                    if hasattr(mixer, "getPluginMixLevel"):
+                        _observe_local(
+                            (TAG_MIXER_SLOT_MIX, track, slot, 0),
+                            float(mixer.getPluginMixLevel(track, slot)),
+                        )
     except Exception:
         pass
 
@@ -814,6 +1020,12 @@ def _apply_remote_op(key, val):
                 mixer.armTrack(a)
         elif tag == TAG_MIXER_SLOTS_ENABLED and hasattr(mixer, "enableTrackSlots"):
             mixer.enableTrackSlots(a, 1 if val else 0)
+        elif tag == TAG_MIXER_SLOT_MUTE and hasattr(mixer, "setPluginMuteState"):
+            if plugins.isValid(a, b):
+                mixer.setPluginMuteState(a, b, 1 if val else 0)
+        elif tag == TAG_MIXER_SLOT_MIX and hasattr(mixer, "setPluginMixLevel"):
+            if plugins.isValid(a, b):
+                mixer.setPluginMixLevel(a, b, float(val))
         elif tag == TAG_CHAN_VOL:
             channels.setChannelVolume(a, float(val), midi.PIM_None, True)
         elif tag == TAG_CHAN_PAN:
@@ -996,6 +1208,7 @@ def OnInit():
     _deferred_tempo = None
     _note_sync_suppress_until = 0.0
     _daemon_connected = False
+    _seed_topology_baseline()
     _send_hello()
     print("FLMP controller loaded on", device.getName(), "port", device.getPortNumber(), "assigned", device.isAssigned())
 
@@ -1047,6 +1260,8 @@ def OnSysEx(event):
         _send_sysex(MSG_HEARTBEAT, struct.pack("<I", uptime_ms), reliable=False)
         return
     if msg_type == MSG_REQUEST_FULL_SYNC:
+        topo = _seed_topology_baseline()
+        _send_topology(topo)
         ops = _build_full_sync_snapshot()
         _send_op_list(ops, reliable=True)
         return
@@ -1077,6 +1292,25 @@ def OnSysEx(event):
             "downs": downs,
             "requested_at": now,
         }
+        return
+    if msg_type == MSG_HINT_MESSAGE and len(payload) >= 1:
+        slen = payload[0]
+        if len(payload) >= 1 + slen:
+            text = payload[1 : 1 + slen].decode("utf-8", errors="replace")
+            try:
+                ui.setHintMsg(text)
+            except Exception:
+                pass
+        return
+    if msg_type == MSG_TRIGGER_SAVE and len(payload) >= 1:
+        save_new = payload[0] != 0
+        try:
+            if not ui.isInPopupMenu() and not _is_recording():
+                cmd = midi.FPT_SaveNew if save_new else midi.FPT_Save
+                transport.globalTransport(cmd, 1)
+        except Exception:
+            pass
+        return
 
 
 def OnDirtyMixerTrack(index):
@@ -1090,10 +1324,31 @@ def OnDirtyMixerTrack(index):
 
 
 def OnDirtyChannel(index, flag):
+    global _pending_structure_hint
     if not _daemon_connected:
         return
     if index >= 0:
         _dirty_channels.add(index)
+    # Inspect FL Studio's exact structural channel flags (CE_New=0, CE_Delete=1, CE_Replace=2);
+    # ignore CE_Rename=3 and CE_Select=4 so renaming a channel never trips topology fencing!
+    if flag in (getattr(midi, "CE_New", 0), getattr(midi, "CE_Delete", 1), getattr(midi, "CE_Replace", 2)):
+        if flag == getattr(midi, "CE_New", 0):
+            pname = _orig_plugin_name(index, -1) if index >= 0 else ""
+            if pname:
+                _pending_structure_hint = f"Added {pname}"
+            else:
+                cname = ""
+                try:
+                    cname = str(channels.getChannelName(index, True) or "").strip() if index >= 0 else ""
+                except Exception:
+                    pass
+                _pending_structure_hint = f"Added {cname}" if cname else "Added a channel"
+        elif flag == getattr(midi, "CE_Delete", 1):
+            _pending_structure_hint = "Removed a channel"
+        else:
+            pname = _orig_plugin_name(index, -1) if index >= 0 else ""
+            _pending_structure_hint = f"Replaced with {pname}" if pname else "Replaced a channel"
+        _check_topology_and_playlist(time.monotonic(), force=True)
 
 
 def OnRefresh(flags):
@@ -1147,11 +1402,31 @@ def OnRefresh(flags):
 
 
 def OnProjectLoad(status):
-    if status == midi.PL_LoadOk and _daemon_connected:
+    if not _daemon_connected:
+        return
+    if status == midi.PL_LoadOk:
         _cache.clear()
         _echo_suppress.clear()
         _pending_steps.clear()
+        _continuous_pending.clear()
+        _discrete_queue.clear()
+        _piano_roll_dirty.clear()
+        topo = _seed_topology_baseline()
+        ch_count, fx_count, topo_hash = topo
+        _send_sysex(
+            MSG_PROJECT_LOADED,
+            struct.pack("<BHHQ", 1, ch_count, fx_count, topo_hash),
+            reliable=True,
+        )
         _send_hello()
+    elif status == getattr(midi, "PL_LoadError", 101):
+        topo, _, _ = _compute_topology()
+        ch_count, fx_count, topo_hash = topo
+        _send_sysex(
+            MSG_PROJECT_LOADED,
+            struct.pack("<BHHQ", 0, ch_count, fx_count, topo_hash),
+            reliable=True,
+        )
 
 
 def OnIdle():
@@ -1229,6 +1504,7 @@ def OnIdle():
         _dirty_plugin = False
 
     _scan_tempo()
+    _check_topology_and_playlist(now)
     _check_presence(now)
     _flush_outbound(now)
     _retransmit_in_flight(now)

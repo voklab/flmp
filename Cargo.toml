@@ -9,10 +9,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-homepage = "https://flmp.app"
 repository = "https://github.com/voklab/flmp"
 description = "FlowLink MultiPlayer — fast, local-first, end-to-end encrypted real-time peer-to-peer studio collaboration."
 

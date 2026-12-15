@@ -42,6 +42,16 @@ fn rust_and_python_sysex_frames_match_bit_for_bit() {
             value: OpValue::F32(0.9125),
             gesture_end: true,
         },
+        LiveOp {
+            target: TargetId::MixerSlotMute { track: 1, slot: 2 },
+            value: OpValue::Bool(false),
+            gesture_end: true,
+        },
+        LiveOp {
+            target: TargetId::MixerSlotMix { track: 1, slot: 2 },
+            value: OpValue::F32(0.5),
+            gesture_end: false,
+        },
     ];
 
     let msg = SysExMessage::OpBatch(ops.clone());
@@ -76,12 +86,14 @@ assert parsed is not None, "Python failed to parse Rust frame"
 mtype, seq, ack, flags, payload = parsed
 assert (mtype, seq, ack, flags) == (3, 321, 123, 1), (mtype, seq, ack, flags)
 ops = ctrl.decode_op_batch(payload)
-assert len(ops) == 5, len(ops)
+assert len(ops) == 7, len(ops)
 assert ops[0] == ((1, 0, 0, 0), 138500, True), ops[0]
 assert ops[1][0] == (10, 3, 0, 0) and abs(ops[1][1] - 0.625) < 1e-6 and ops[1][2] is False, ops[1]
 assert ops[2] == ((40, 2, 1, 11), True, True), ops[2]
 assert ops[3] == ((36, 0, 0, 0), "808 Sub", True), ops[3]
 assert ops[4][0] == (50, 1, 65535, 77) and abs(ops[4][1] - 0.9125) < 1e-6 and ops[4][2] is True, ops[4]
+assert ops[5] == ((26, 1, 2, 0), False, True), ops[5]
+assert ops[6][0] == (27, 1, 2, 0) and abs(ops[6][1] - 0.5) < 1e-6 and ops[6][2] is False, ops[6]
 
 # Now re-encode the exact same ops in Python and print hex for Rust to decode!
 out_p = bytearray((len(ops),))

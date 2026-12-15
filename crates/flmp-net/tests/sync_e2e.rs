@@ -295,6 +295,7 @@ async fn baton_checkpoint_delta_cas_stem_notes_and_fl26_2_gate() {
             uncompressed_size: delta.uncompressed_size,
             summary: delta.summary.clone(),
             required_plugins: vec!["Serum 2".into()],
+            bundled_samples: Vec::new(),
             payload: delta.payload.clone(),
         })
         .unwrap();
@@ -334,6 +335,10 @@ async fn baton_checkpoint_delta_cas_stem_notes_and_fl26_2_gate() {
         }
     }
     assert!(got_ckpt, "Bob never received checkpoint delta");
+    // Confirm Bob loaded generation 1 so his subsequent note sync matches host generation.
+    bob.cmd_tx
+        .send(ClientCommand::ConfirmLocalGeneration(1))
+        .unwrap();
 
     // 4. Owner-frozen stem CAS transfer from Host -> Bob.
     let stem_path = tmp.join("serum2_lead_stem.wav");
@@ -504,6 +509,7 @@ async fn online_probe_starter_project_delivery_and_baton_free_editor_share() {
             uncompressed_size: d1.uncompressed_size,
             summary: d1.summary,
             required_plugins: Vec::new(),
+            bundled_samples: Vec::new(),
             payload: d1.payload,
         })
         .unwrap();
@@ -573,6 +579,7 @@ async fn online_probe_starter_project_delivery_and_baton_free_editor_share() {
             uncompressed_size: d2.uncompressed_size,
             summary: d2.summary,
             required_plugins: Vec::new(),
+            bundled_samples: Vec::new(),
             payload: d2.payload,
         })
         .unwrap();

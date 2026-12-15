@@ -17,7 +17,7 @@
 //! Frames are kept <= `FL_SYSEX_MAX_FRAME_LEN` (240 bytes) so neither WinMM (1024 B chunks)
 //! nor CoreMIDI fragments them and FL Studio's UI thread never stalls.
 
-use crate::types::{LiveOp, OpValue, TargetId};
+use crate::types::{LiveOp, OpValue, TargetId, TopologySummary};
 use thiserror::Error;
 
 pub const SYSEX_START: u8 = 0xF0;
@@ -60,6 +60,11 @@ pub enum SysExMsgType {
     NoteTrigger = 0x07,
     HighlightPeer = 0x08,
     PianoRollDirty = 0x09,
+    Topology = 0x0A,
+    StructureDirty = 0x0B,
+    HintMessage = 0x0C,
+    TriggerSave = 0x0D,
+    ProjectLoaded = 0x0E,
 }
 
 impl SysExMsgType {
@@ -74,6 +79,11 @@ impl SysExMsgType {
             0x07 => Ok(Self::NoteTrigger),
             0x08 => Ok(Self::HighlightPeer),
             0x09 => Ok(Self::PianoRollDirty),
+            0x0A => Ok(Self::Topology),
+            0x0B => Ok(Self::StructureDirty),
+            0x0C => Ok(Self::HintMessage),
+            0x0D => Ok(Self::TriggerSave),
+            0x0E => Ok(Self::ProjectLoaded),
             other => Err(SysExError::UnknownMsgType(other)),
         }
     }
@@ -127,6 +137,21 @@ pub enum SysExMessage {
     PianoRollDirty {
         pattern: u16,
         channel: u16,
+    },
+    Topology(TopologySummary),
+    StructureDirty {
+        topology: TopologySummary,
+        summary: String,
+    },
+    HintMessage {
+        text: String,
+    },
+    TriggerSave {
+        save_new: bool,
+    },
+    ProjectLoaded {
+        ok: bool,
+        topology: TopologySummary,
     },
 }
 
@@ -466,6 +491,49 @@ impl SysExMessage {
                 p.extend_from_slice(&channel.to_le_bytes());
                 (SysExMsgType::PianoRollDirty, p)
             }
+            SysExMessage::Topology(topo) => {
+                let mut p = Vec::with_capacity(12);
+                p.extend_from_slice(&topo.channel_count.to_le_bytes());
+                p.extend_from_slice(&topo.fx_slot_count.to_le_bytes());
+                p.extend_from_slice(&topo.topology_hash.to_le_bytes());
+                (SysExMsgType::Topology, p)
+            }
+            SysExMessage::StructureDirty { topology, summary } => {
+                let bytes = summary.as_bytes();
+                let mut end = bytes.len().min(120);
+                while end > 0 && !summary.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let mut p = Vec::with_capacity(13 + end);
+                p.extend_from_slice(&topology.channel_count.to_le_bytes());
+                p.extend_from_slice(&topology.fx_slot_count.to_le_bytes());
+                p.extend_from_slice(&topology.topology_hash.to_le_bytes());
+                p.push(end as u8);
+                p.extend_from_slice(&bytes[..end]);
+                (SysExMsgType::StructureDirty, p)
+            }
+            SysExMessage::HintMessage { text } => {
+                let bytes = text.as_bytes();
+                let mut end = bytes.len().min(160);
+                while end > 0 && !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let mut p = Vec::with_capacity(1 + end);
+                p.push(end as u8);
+                p.extend_from_slice(&bytes[..end]);
+                (SysExMsgType::HintMessage, p)
+            }
+            SysExMessage::TriggerSave { save_new } => {
+                (SysExMsgType::TriggerSave, vec![u8::from(*save_new)])
+            }
+            SysExMessage::ProjectLoaded { ok, topology } => {
+                let mut p = Vec::with_capacity(13);
+                p.push(u8::from(*ok));
+                p.extend_from_slice(&topology.channel_count.to_le_bytes());
+                p.extend_from_slice(&topology.fx_slot_count.to_le_bytes());
+                p.extend_from_slice(&topology.topology_hash.to_le_bytes());
+                (SysExMsgType::ProjectLoaded, p)
+            }
         }
     }
 
@@ -547,6 +615,68 @@ impl SysExMessage {
                 Ok(SysExMessage::PianoRollDirty {
                     pattern: u16::from_le_bytes([p[0], p[1]]),
                     channel: u16::from_le_bytes([p[2], p[3]]),
+                })
+            }
+            SysExMsgType::Topology => {
+                if p.len() < 12 {
+                    return Err(SysExError::MalformedPayload("topology too short"));
+                }
+                Ok(SysExMessage::Topology(TopologySummary {
+                    channel_count: u16::from_le_bytes([p[0], p[1]]),
+                    fx_slot_count: u16::from_le_bytes([p[2], p[3]]),
+                    topology_hash: u64::from_le_bytes(p[4..12].try_into().unwrap()),
+                }))
+            }
+            SysExMsgType::StructureDirty => {
+                if p.len() < 13 {
+                    return Err(SysExError::MalformedPayload("structure dirty too short"));
+                }
+                let topology = TopologySummary {
+                    channel_count: u16::from_le_bytes([p[0], p[1]]),
+                    fx_slot_count: u16::from_le_bytes([p[2], p[3]]),
+                    topology_hash: u64::from_le_bytes(p[4..12].try_into().unwrap()),
+                };
+                let slen = p[12] as usize;
+                if p.len() < 13 + slen {
+                    return Err(SysExError::MalformedPayload("structure summary truncated"));
+                }
+                let summary = std::str::from_utf8(&p[13..13 + slen])
+                    .map_err(|_| SysExError::MalformedPayload("invalid utf-8 structure summary"))?
+                    .to_string();
+                Ok(SysExMessage::StructureDirty { topology, summary })
+            }
+            SysExMsgType::HintMessage => {
+                if p.is_empty() {
+                    return Err(SysExError::MalformedPayload("hint message empty"));
+                }
+                let slen = p[0] as usize;
+                if p.len() < 1 + slen {
+                    return Err(SysExError::MalformedPayload("hint text truncated"));
+                }
+                let text = std::str::from_utf8(&p[1..1 + slen])
+                    .map_err(|_| SysExError::MalformedPayload("invalid utf-8 hint text"))?
+                    .to_string();
+                Ok(SysExMessage::HintMessage { text })
+            }
+            SysExMsgType::TriggerSave => {
+                if p.is_empty() {
+                    return Err(SysExError::MalformedPayload("trigger save empty"));
+                }
+                Ok(SysExMessage::TriggerSave {
+                    save_new: p[0] != 0,
+                })
+            }
+            SysExMsgType::ProjectLoaded => {
+                if p.len() < 13 {
+                    return Err(SysExError::MalformedPayload("project loaded too short"));
+                }
+                Ok(SysExMessage::ProjectLoaded {
+                    ok: p[0] != 0,
+                    topology: TopologySummary {
+                        channel_count: u16::from_le_bytes([p[1], p[2]]),
+                        fx_slot_count: u16::from_le_bytes([p[3], p[4]]),
+                        topology_hash: u64::from_le_bytes(p[5..13].try_into().unwrap()),
+                    },
                 })
             }
         }

@@ -115,7 +115,29 @@ pub fn locate_repo_root() -> Option<PathBuf> {
     find_flmp_git_ancestor(&exe)
 }
 
+fn is_packaged_app_executable(exe: &Path) -> bool {
+    let mut prev_contents = false;
+    for comp in exe.components() {
+        let s = comp.as_os_str().to_string_lossy();
+        if s.eq_ignore_ascii_case("Contents") {
+            prev_contents = true;
+            continue;
+        }
+        if prev_contents && s.eq_ignore_ascii_case("MacOS") {
+            return true;
+        }
+        prev_contents = false;
+        if s.to_ascii_lowercase().ends_with(".app") {
+            return true;
+        }
+    }
+    false
+}
+
 fn find_flmp_git_ancestor(start: &Path) -> Option<PathBuf> {
+    if is_packaged_app_executable(start) {
+        return None;
+    }
     for anc in start.ancestors() {
         if anc.join(".git").exists()
             && anc.join("Cargo.toml").is_file()
@@ -125,7 +147,36 @@ fn find_flmp_git_ancestor(start: &Path) -> Option<PathBuf> {
                 .join("Cargo.toml")
                 .is_file()
         {
-            return Some(anc.to_path_buf());
+            // Only treat executables compiled inside `<repo>/target/` as live source checkouts;
+            // packaged artifacts sitting in `dist/` or copied elsewhere must check GitHub Releases.
+            let rel = start.strip_prefix(anc).ok()?;
+            let first = rel.components().next()?.as_os_str().to_string_lossy();
+            if first.eq_ignore_ascii_case("target") {
+                return Some(anc.to_path_buf());
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn read_workspace_cargo_version(repo: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(repo.join("Cargo.toml")).ok()?;
+    let mut in_ws_pkg = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_ws_pkg = trimmed == "[workspace.package]";
+            continue;
+        }
+        if in_ws_pkg
+            && let Some(rest) = trimmed.strip_prefix("version")
+            && let Some((_, val)) = rest.split_once('=')
+        {
+            let v = val.trim().trim_matches('"').trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
         }
     }
     None
@@ -234,6 +285,15 @@ pub fn check_for_updates() -> UpdateState {
                     .unwrap_or_else(|| "latest".into());
                 UpdateState::Available {
                     commits_behind: n,
+                    target_sha,
+                }
+            } else if read_workspace_cargo_version(&repo)
+                .is_some_and(|ws_ver| is_remote_semver_newer(env!("CARGO_PKG_VERSION"), &ws_ver))
+            {
+                let target_sha =
+                    git_rev_parse(&repo, "--short=7", "HEAD").unwrap_or_else(|| "local".into());
+                UpdateState::Available {
+                    commits_behind: 1,
                     target_sha,
                 }
             } else {
@@ -839,6 +899,48 @@ mod tests {
 
         let loaded = load_rollback_info(&tmp).expect("load rollback info");
         assert_eq!(loaded.prev_short_sha, "77d3709");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn packaged_app_bundle_inside_repo_is_not_treated_as_source_checkout() {
+        let tmp = std::env::temp_dir().join(format!("flmp_updater_bundle_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join(".git")).unwrap();
+        std::fs::create_dir_all(tmp.join("crates/flmp-daemon")).unwrap();
+        std::fs::write(
+            tmp.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"0.3.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(tmp.join("crates/flmp-daemon/Cargo.toml"), "[package]\n").unwrap();
+
+        let bundled_mac = tmp.join("dist/macos/FLMP.app/Contents/MacOS/flmp");
+        let bundled_win = tmp.join("dist/windows/flmp.exe");
+        let dev_bin = tmp.join("target/release/flmp");
+
+        assert_eq!(
+            find_flmp_git_ancestor(&bundled_mac),
+            None,
+            "packaged .app bundle inside dist/ must never be treated as a live git checkout"
+        );
+        assert_eq!(
+            find_flmp_git_ancestor(&bundled_win),
+            None,
+            "packaged Windows binary inside dist/ must never be treated as a live git checkout"
+        );
+        assert_eq!(
+            find_flmp_git_ancestor(&dev_bin),
+            Some(tmp.clone()),
+            "cargo target binary must still resolve its workspace repo root"
+        );
+        assert_eq!(
+            read_workspace_cargo_version(&tmp).as_deref(),
+            Some("0.3.0"),
+            "workspace version should be parsed from [workspace.package]"
+        );
+        assert!(is_remote_semver_newer("0.1.0", "0.3.0"));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

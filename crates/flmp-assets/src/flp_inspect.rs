@@ -6,10 +6,11 @@
 //! - Referenced external sample paths.
 
 use crate::AssetError;
+use crate::cas::sanitize_audio_filename_strict;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 // Standard documented `.flp` text/data TLV event IDs.
 const EV_TEXT_SAMPLE_PATH: u8 = 196;
@@ -383,11 +384,153 @@ pub fn is_fl_version_26_2_or_newer(version: &str) -> bool {
     major > 26 || (major == 26 && minor >= 2)
 }
 
+/// Result of resolving `.flp`-referenced sample paths on the sender's machine before bundling.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResolvedSampleSet {
+    pub files: Vec<PathBuf>,
+    pub unresolved: Vec<String>,
+    pub basename_collisions: Vec<String>,
+}
+
+/// Safely resolve non-factory sample paths referenced inside an `.flp` on the sender's machine.
+///
+/// Security invariants:
+/// - NEVER probes UNC / network paths (`\\server\share`, `//server/share`) — prevents Windows NTLM leaks.
+/// - Skips factory content (`%FLStudioFactoryData%`) shipped with every FL Studio install.
+/// - Enforces strict audio extension allowlist via `sanitize_audio_filename_strict`.
+/// - Detects case-insensitive basename collisions across resolved files.
+pub fn resolve_local_sample_paths(
+    samples: &[String],
+    flp_path: &Path,
+    fl_user_data_dir: Option<&Path>,
+) -> ResolvedSampleSet {
+    let mut out = ResolvedSampleSet::default();
+    let mut seen_canon: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut seen_basenames: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let flp_dir = flp_path.parent();
+    let flmp_samples_dir = fl_user_data_dir.map(|d| d.join("Projects").join("FLMP_Samples"));
+
+    for raw in samples {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("%FLStudioFactoryData%")
+            || trimmed.starts_with("\\\\")
+            || trimmed.starts_with("//")
+        {
+            continue;
+        }
+        let Some(safe_base) = safe_sample_basename(trimmed) else {
+            continue;
+        };
+        if sanitize_audio_filename_strict(safe_base).is_err() {
+            continue;
+        }
+
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        // 1. Expand FL Studio user-data macros (`%FLStudioUserData%`, `%FLStudioProjects%`).
+        if let Some(ud) = fl_user_data_dir {
+            if let Some(rest) = trimmed
+                .strip_prefix("%FLStudioUserData%")
+                .or_else(|| trimmed.strip_prefix("%FLStudioUserData%\\"))
+                .or_else(|| trimmed.strip_prefix("%FLStudioUserData%/"))
+            {
+                let rel = normalize_rel_path(rest);
+                if !rel.as_os_str().is_empty() {
+                    candidates.push(ud.join(rel));
+                }
+            } else if let Some(rest) = trimmed
+                .strip_prefix("%FLStudioProjects%")
+                .or_else(|| trimmed.strip_prefix("%FLStudioProjects%\\"))
+                .or_else(|| trimmed.strip_prefix("%FLStudioProjects%/"))
+            {
+                let rel = normalize_rel_path(rest);
+                if !rel.as_os_str().is_empty() {
+                    candidates.push(ud.join("Projects").join(rel));
+                }
+            }
+        }
+
+        // 2. Direct local path (only if it has no leading UNC prefix and no unresolved `%...%` macro).
+        if !trimmed.starts_with('%') {
+            let direct = PathBuf::from(trimmed);
+            if direct.is_absolute() {
+                candidates.push(direct);
+            } else if let Some(dir) = flp_dir {
+                let rel = normalize_rel_path(trimmed);
+                if !rel.as_os_str().is_empty() {
+                    candidates.push(dir.join(rel));
+                }
+            }
+        }
+
+        // 3. Co-located next to the `.flp` (or `<flp_dir>/Samples/`) and `FLMP_Samples/`.
+        if let Some(dir) = flp_dir {
+            candidates.push(dir.join(safe_base));
+            candidates.push(dir.join("Samples").join(safe_base));
+        }
+        if let Some(sdir) = &flmp_samples_dir {
+            candidates.push(sdir.join(safe_base));
+        }
+
+        let resolved = candidates.into_iter().find_map(|cand| {
+            let meta = fs::symlink_metadata(&cand).ok()?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return None;
+            }
+            fs::canonicalize(&cand).ok().filter(|p| p.is_file())
+        });
+
+        match resolved {
+            Some(canon) => {
+                if seen_canon.insert(canon.clone()) {
+                    let base_lower = safe_base.to_ascii_lowercase();
+                    if let Some(prev) = seen_basenames.get(&base_lower)
+                        && prev != &canon
+                    {
+                        out.basename_collisions.push(safe_base.to_string());
+                    } else {
+                        seen_basenames.insert(base_lower, canon.clone());
+                    }
+                    out.files.push(canon);
+                }
+            }
+            None => {
+                out.unresolved.push(safe_base.to_string());
+            }
+        }
+    }
+
+    out
+}
+
+fn normalize_rel_path(raw: &str) -> PathBuf {
+    let mut out = PathBuf::new();
+    for seg in raw.split(['/', '\\']) {
+        let s = seg.trim();
+        if s.is_empty() || s == "." || s == ".." || s.contains(':') {
+            continue;
+        }
+        out.push(s);
+    }
+    out
+}
+
 /// Compare an inspected `.flp` against the local peer's installed plugins and sample directory.
 pub fn preflight_check(
     inspection: &FlpInspection,
     installed_plugins: &BTreeSet<String>,
     samples_dir: &Path,
+) -> PreflightReport {
+    preflight_check_with_extra_dir(inspection, installed_plugins, samples_dir, None)
+}
+
+/// Compare an inspected `.flp` against installed plugins plus both `samples_dir` and an optional
+/// co-located session project directory.
+pub fn preflight_check_with_extra_dir(
+    inspection: &FlpInspection,
+    installed_plugins: &BTreeSet<String>,
+    samples_dir: &Path,
+    session_dir: Option<&Path>,
 ) -> PreflightReport {
     let mut missing_plugins = Vec::new();
     let mut present_plugins = Vec::new();
@@ -416,7 +559,10 @@ pub fn preflight_check(
         // our local `samples_dir`.
         let is_unc_or_network = s.starts_with("\\\\") || s.starts_with("//");
         let in_synced = !is_unc_or_network
-            && safe_sample_basename(s).is_some_and(|base| samples_dir.join(base).is_file());
+            && safe_sample_basename(s).is_some_and(|base| {
+                samples_dir.join(base).is_file()
+                    || session_dir.is_some_and(|dir| dir.join(base).is_file())
+            });
         if !in_synced {
             missing_samples.push(s.clone());
         }
@@ -588,5 +734,50 @@ mod tests {
         assert!(line.contains("+2 channel(s)"));
         assert!(line.contains("Serum 2"));
         assert!(line.contains("+1 sample(s)"));
+    }
+
+    #[test]
+    fn resolves_local_samples_with_macros_and_detects_collisions_without_probing_unc() {
+        let dir = std::env::temp_dir().join(format!("flmp_sample_resolve_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let ud = dir.join("FL_UserData");
+        let proj = dir.join("BeatFolder");
+        let alt = dir.join("AltFolder");
+        fs::create_dir_all(ud.join("Audio")).unwrap();
+        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir_all(&alt).unwrap();
+
+        let flp_path = proj.join("beat.flp");
+        fs::write(&flp_path, b"FLhd").unwrap();
+        let s1 = ud.join("Audio").join("808_Spin.wav");
+        let s2 = proj.join("kick.wav");
+        let s3 = alt.join("KICK.WAV");
+        fs::write(&s1, b"RIFF1").unwrap();
+        fs::write(&s2, b"RIFF2").unwrap();
+        fs::write(&s3, b"RIFF3").unwrap();
+
+        let refs = vec![
+            "%FLStudioFactoryData%\\Packs\\Drums\\Kicks\\Stock.wav".to_string(),
+            "%FLStudioUserData%\\Audio\\808_Spin.wav".to_string(),
+            "kick.wav".to_string(),
+            s3.to_string_lossy().into_owned(),
+            "\\\\198.51.100.99\\share\\ntlm.wav".to_string(),
+            "C:\\nonexistent\\missing_snare.wav".to_string(),
+        ];
+
+        let res = resolve_local_sample_paths(&refs, &flp_path, Some(&ud));
+        assert_eq!(res.files.len(), 3, "expected 3 resolved local samples");
+        assert_eq!(
+            res.unresolved,
+            vec!["missing_snare.wav"],
+            "missing sample should be reported while factory & UNC paths are skipped"
+        );
+        assert_eq!(
+            res.basename_collisions.len(),
+            1,
+            "case-insensitive basename collision (kick.wav vs KICK.WAV) must be detected"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

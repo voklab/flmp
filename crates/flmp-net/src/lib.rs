@@ -81,9 +81,15 @@ pub async fn bind_endpoint(
         .await
         .map_err(|e| NetError::Bind(e.to_string()))?;
 
-    // If a host relay is configured, wait briefly for home relay registration so the ticket carries it.
-    if accept_incoming && !matches!(mode, NetMode::LocalOnly) {
-        let _ = tokio::time::timeout(Duration::from_secs(4), endpoint.online()).await;
+    // If a relay is configured (for either Host or joining Client), wait briefly for home relay
+    // registration so the ticket carries it and client handshakes don't burn timeout on cold warmup.
+    if !matches!(mode, NetMode::LocalOnly) {
+        let wait = if accept_incoming {
+            Duration::from_secs(4)
+        } else {
+            Duration::from_secs(3)
+        };
+        let _ = tokio::time::timeout(wait, endpoint.online()).await;
     }
 
     Ok(endpoint)
@@ -199,15 +205,15 @@ pub async fn probe_tickets_online(
 /// so `LocalOnly` tickets work reliably on LAN and same-machine tests without external servers.
 pub fn collect_dialable_addr(endpoint: &Endpoint) -> EndpointAddr {
     let mut addr = endpoint.addr();
-    let lan_ip = detect_primary_lan_ipv4();
+    let lan_ips = detect_local_lan_ipv4s();
     for sock in endpoint.bound_sockets() {
         let ip = sock.ip();
         if !ip.is_unspecified() {
             addr = addr.with_ip_addr(sock);
         } else {
-            // Bound on 0.0.0.0 or [::]: advertise detected LAN IP + loopback on that UDP port.
+            // Bound on 0.0.0.0 or [::]: advertise detected LAN IPs + loopback on that UDP port.
             if ip.is_ipv4() {
-                if let Some(lan) = lan_ip {
+                for &lan in &lan_ips {
                     addr = addr.with_ip_addr(SocketAddr::new(IpAddr::V4(lan), sock.port()));
                 }
                 addr = addr.with_ip_addr(SocketAddr::new(
@@ -226,14 +232,31 @@ pub fn collect_dialable_addr(endpoint: &Endpoint) -> EndpointAddr {
 }
 
 /// Best-effort local LAN IPv4 discovery without sending any packets on the wire.
-fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-    // UDP connect sets kernel routing table selection without transmitting packets.
-    sock.connect("192.0.2.1:80").ok()?;
-    match sock.local_addr().ok()?.ip() {
-        IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_unspecified() => Some(v4),
-        _ => None,
+/// Queries kernel route selection for internet + RFC1918 destinations so hosts with multiple
+/// adapters (e.g., Windows Wi-Fi + WSL/VPN virtual interfaces) still advertise their real LAN IP.
+fn detect_local_lan_ipv4s() -> Vec<Ipv4Addr> {
+    let mut out = Vec::new();
+    for probe in [
+        "192.0.2.1:80",
+        "192.168.1.1:80",
+        "10.0.0.1:80",
+        "172.16.0.1:80",
+    ] {
+        let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
+            continue;
+        };
+        if sock.connect(probe).is_ok()
+            && let Ok(local) = sock.local_addr()
+            && let IpAddr::V4(v4) = local.ip()
+            && !v4.is_loopback()
+            && !v4.is_unspecified()
+            && !v4.is_link_local()
+            && !out.contains(&v4)
+        {
+            out.push(v4);
+        }
     }
+    out
 }
 
 /// Helper to extract `(relays, direct_addrs)` from an `EndpointAddr`.

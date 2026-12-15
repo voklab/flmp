@@ -11,7 +11,7 @@ use crate::MidiBridgeError;
 use flmp_protocol::sysex::{
     FLAG_NEEDS_ACK, SysExFrame, SysExMessage, SysExMsgType, SysExReassembler, chunk_ops_for_sysex,
 };
-use flmp_protocol::{LiveOp, MockFl};
+use flmp_protocol::{LiveOp, MockFl, TopologySummary};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -46,6 +46,15 @@ pub enum BridgeEvent {
         pattern: u16,
         channel: u16,
     },
+    LocalTopology(TopologySummary),
+    LocalStructureDirty {
+        topology: TopologySummary,
+        summary: String,
+    },
+    ProjectLoaded {
+        ok: bool,
+        topology: TopologySummary,
+    },
 }
 
 /// Commands sent from the daemon core to the local FL Studio bridge.
@@ -64,6 +73,10 @@ pub enum BridgeCommand {
         pattern: u16,
         channel: u16,
         downs: u8,
+    },
+    ShowHint(String),
+    TriggerSave {
+        save_new: bool,
     },
     Shutdown,
 }
@@ -106,6 +119,14 @@ impl BridgeHandle {
             mixer_idx,
             duration_ms,
         });
+    }
+
+    pub fn show_hint(&self, text: impl Into<String>) {
+        let _ = self.cmd_tx.send(BridgeCommand::ShowHint(text.into()));
+    }
+
+    pub fn trigger_save(&self, save_new: bool) {
+        let _ = self.cmd_tx.send(BridgeCommand::TriggerSave { save_new });
     }
 
     pub fn shutdown(&self) {
@@ -298,6 +319,21 @@ pub fn spawn_live_midi_bridge(
                                             channel,
                                         });
                                     }
+                                    Ok(SysExMessage::Topology(topo)) => {
+                                        let _ = evt_tx.send(BridgeEvent::LocalTopology(topo));
+                                    }
+                                    Ok(SysExMessage::StructureDirty { topology, summary }) => {
+                                        let _ = evt_tx.send(BridgeEvent::LocalStructureDirty {
+                                            topology,
+                                            summary,
+                                        });
+                                    }
+                                    Ok(SysExMessage::ProjectLoaded { ok, topology }) => {
+                                        let _ = evt_tx.send(BridgeEvent::ProjectLoaded {
+                                            ok,
+                                            topology,
+                                        });
+                                    }
                                     Ok(_) => {}
                                     Err(err) => {
                                         warn!(%err, "malformed FL SysEx message payload");
@@ -342,6 +378,20 @@ pub fn spawn_live_midi_bridge(
                             enqueue_frame(
                                 &mut pending_queue,
                                 SysExMessage::NoteTrigger { request_id, pattern, channel, downs },
+                                true,
+                            );
+                        }
+                        BridgeCommand::ShowHint(text) => {
+                            enqueue_frame(
+                                &mut pending_queue,
+                                SysExMessage::HintMessage { text },
+                                false,
+                            );
+                        }
+                        BridgeCommand::TriggerSave { save_new } => {
+                            enqueue_frame(
+                                &mut pending_queue,
+                                SysExMessage::TriggerSave { save_new },
                                 true,
                             );
                         }
@@ -473,7 +523,10 @@ pub fn spawn_mock_bridge(
                             };
                             emit_decoded_ops(&frames, &evt_tx);
                         }
-                        BridgeCommand::HighlightPeer { .. } | BridgeCommand::TriggerNoteSync { .. } => {}
+                        BridgeCommand::HighlightPeer { .. }
+                        | BridgeCommand::TriggerNoteSync { .. }
+                        | BridgeCommand::ShowHint(_)
+                        | BridgeCommand::TriggerSave { .. } => {}
                         BridgeCommand::Shutdown => break,
                     }
                 }

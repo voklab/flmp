@@ -6,10 +6,10 @@ use crate::framing::{
 };
 use crate::{InviteTicket, NetError, NetMode, bind_endpoint, collect_dialable_addr, now_unix_ms};
 use flmp_protocol::{
-    AssetOffer, BulkStreamMsg, ClientMsg, DatagramMsg, HostEngine, HostMsg, LiveOp,
-    MAX_ASSET_CHUNK_BYTES, MAX_OPS_PER_BATCH, NoteBatch, OpJournal, PROTOCOL_VERSION, PeerId,
-    PeerInfo, PresenceState, Role, SnapshotState, StampedOp, StateMirror, UndoResult,
-    is_fl_version_supported, sanitize_display_name,
+    AssetOffer, BulkStreamMsg, BundledSampleRef, ClientMsg, DatagramMsg, HostEngine, HostMsg,
+    LiveOp, MAX_ASSET_CHUNK_BYTES, MAX_OPS_PER_BATCH, NoteBatch, OpJournal, PROTOCOL_VERSION,
+    PeerId, PeerInfo, PresenceState, Role, SnapshotState, StampedOp, StateMirror, StructureNotice,
+    TopologySummary, UndoResult, is_fl_version_supported, sanitize_display_name,
 };
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, SecretKey};
@@ -26,11 +26,21 @@ use tracing::{debug, info, warn};
 const JOURNAL_FLUSH_INTERVAL: Duration = Duration::from_secs(10);
 const DIGEST_INTERVAL: Duration = Duration::from_secs(1);
 const PRE_AUTH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const SNAPSHOT_RATE_LIMIT: Duration = Duration::from_secs(2);
+const PEER_OUTBOUND_QUEUE_CAP: usize = 512;
+const PEER_INBOUND_QUEUE_CAP: usize = 2048;
 const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 const MAX_SESSION_PEERS: usize = 16;
 const MAX_PEER_BULK_STREAMS: usize = 4;
 const MAX_TRACKED_CHUNKS: usize = 32_768;
 const MAX_CHECKPOINT_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_OP_BATCHES_PER_SEC: u32 = 60;
+const MAX_OPS_PER_SEC: u32 = 512;
+const MAX_NOTES_PER_SEC: u32 = 10;
+const MAX_ANNOUNCE_PER_SEC: u32 = 30;
+const MAX_CHUNK_REQS_PER_SEC: u32 = 400;
+const MAX_CONTROL_MSGS_PER_SEC: u32 = 20;
+const MAX_DATAGRAMS_PER_SEC: u32 = 120;
 
 static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -69,6 +79,11 @@ pub enum HostCommand {
     LocalUndo,
     AcquireBaton,
     ReleaseBaton,
+    LocalStructureChanged {
+        topology: TopologySummary,
+        summary: String,
+    },
+    UpdateTopology(TopologySummary),
     CommitCheckpoint {
         checkpoint_rev: u64,
         base_hash: Option<[u8; 32]>,
@@ -78,7 +93,24 @@ pub enum HostCommand {
         uncompressed_size: u64,
         summary: String,
         required_plugins: Vec<String>,
+        bundled_samples: Vec<BundledSampleRef>,
         payload: Vec<u8>,
+    },
+    /// Confirm a quarantined remote checkpoint passed full BLAKE3/zstd/FLP verification
+    /// so the host may safely promote head, bump generation, and relay it to other peers.
+    ConfirmRemoteCheckpoint {
+        checkpoint_rev: u64,
+        author: PeerId,
+        base_hash: Option<[u8; 32]>,
+        parent_hash: Option<[u8; 32]>,
+        mirror_rev: u64,
+        new_hash: [u8; 32],
+        uncompressed_size: u64,
+        summary: String,
+        required_plugins: Vec<String>,
+        bundled_samples: Vec<BundledSampleRef>,
+        payload: Vec<u8>,
+        promote_head: bool,
     },
     ProposeNotes(NoteBatch),
     AnnounceAsset(AssetOffer),
@@ -108,6 +140,12 @@ pub enum HostEvent {
     },
     RemotePresence(PresenceState),
     BatonChanged(Option<PeerId>),
+    StructureActivity(StructureNotice),
+    GenerationChanged {
+        project_generation: u64,
+        head_checkpoint_hash: Option<[u8; 32]>,
+        topology: Option<TopologySummary>,
+    },
     NotesCommitted {
         rev: u64,
         actor: PeerId,
@@ -124,6 +162,7 @@ pub enum HostEvent {
         uncompressed_size: u64,
         summary: String,
         required_plugins: Vec<String>,
+        bundled_samples: Vec<BundledSampleRef>,
         payload: Vec<u8>,
     },
     AssetAvailable {
@@ -151,7 +190,7 @@ enum PeerInbound {
         conn_id: u64,
         info: PeerInfo,
         conn: Connection,
-        tx: mpsc::UnboundedSender<HostMsg>,
+        tx: mpsc::Sender<HostMsg>,
     },
     StreamMsg {
         peer: PeerId,
@@ -171,10 +210,114 @@ enum PeerInbound {
     },
 }
 
+#[derive(Debug)]
+struct FixedWindow {
+    window_start: std::time::Instant,
+    count: u32,
+}
+
+impl FixedWindow {
+    fn new(now: std::time::Instant) -> Self {
+        Self {
+            window_start: now,
+            count: 0,
+        }
+    }
+
+    fn allow(&mut self, now: std::time::Instant, cost: u32, limit: u32) -> bool {
+        if now.saturating_duration_since(self.window_start) >= Duration::from_secs(1) {
+            self.window_start = now;
+            self.count = 0;
+        }
+        let next = self.count.saturating_add(cost);
+        if next > limit {
+            return false;
+        }
+        self.count = next;
+        true
+    }
+}
+
+#[derive(Debug)]
+struct PeerRateLimiter {
+    last_snapshot_req: Option<std::time::Instant>,
+    op_batches: FixedWindow,
+    ops_count: FixedWindow,
+    notes: FixedWindow,
+    announces: FixedWindow,
+    chunk_reqs: FixedWindow,
+    control: FixedWindow,
+    datagrams: FixedWindow,
+}
+
+impl PeerRateLimiter {
+    fn new(now: std::time::Instant) -> Self {
+        Self {
+            last_snapshot_req: None,
+            op_batches: FixedWindow::new(now),
+            ops_count: FixedWindow::new(now),
+            notes: FixedWindow::new(now),
+            announces: FixedWindow::new(now),
+            chunk_reqs: FixedWindow::new(now),
+            control: FixedWindow::new(now),
+            datagrams: FixedWindow::new(now),
+        }
+    }
+
+    fn allow_snapshot(&mut self, now: std::time::Instant) -> bool {
+        let allowed = self
+            .last_snapshot_req
+            .is_none_or(|t| now.saturating_duration_since(t) >= SNAPSHOT_RATE_LIMIT);
+        if allowed {
+            self.last_snapshot_req = Some(now);
+        }
+        allowed
+    }
+
+    fn allow_ops(&mut self, now: std::time::Instant, op_count: usize) -> bool {
+        let cost = op_count.min(u32::MAX as usize) as u32;
+        self.op_batches.allow(now, 1, MAX_OP_BATCHES_PER_SEC)
+            && self.ops_count.allow(now, cost, MAX_OPS_PER_SEC)
+    }
+
+    fn allow_notes(&mut self, now: std::time::Instant) -> bool {
+        self.notes.allow(now, 1, MAX_NOTES_PER_SEC)
+    }
+
+    fn allow_announce(&mut self, now: std::time::Instant) -> bool {
+        self.announces.allow(now, 1, MAX_ANNOUNCE_PER_SEC)
+    }
+
+    fn allow_chunk_req(&mut self, now: std::time::Instant) -> bool {
+        self.chunk_reqs.allow(now, 1, MAX_CHUNK_REQS_PER_SEC)
+    }
+
+    fn allow_control(&mut self, now: std::time::Instant) -> bool {
+        self.control.allow(now, 1, MAX_CONTROL_MSGS_PER_SEC)
+    }
+
+    fn allow_datagram(&mut self, now: std::time::Instant) -> bool {
+        self.datagrams.allow(now, 1, MAX_DATAGRAMS_PER_SEC)
+    }
+}
+
 struct ConnectedPeer {
     conn_id: u64,
     conn: Connection,
-    tx: mpsc::UnboundedSender<HostMsg>,
+    tx: mpsc::Sender<HostMsg>,
+    rate: PeerRateLimiter,
+}
+
+impl ConnectedPeer {
+    fn send_bounded(&self, msg: HostMsg) {
+        if self.tx.try_send(msg).is_err() {
+            warn!(
+                conn_id = self.conn_id,
+                "closing slow/flooding peer (outbound queue full)"
+            );
+            self.conn.close(2u32.into(), b"slow consumer");
+        }
+    }
 }
 
 /// Running FLMP session host handle.
@@ -283,7 +426,7 @@ impl SessionHost {
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (evt_tx, evt_rx) = mpsc::unbounded_channel();
-        let (peer_in_tx, peer_in_rx) = mpsc::unbounded_channel();
+        let (peer_in_tx, peer_in_rx) = mpsc::channel(PEER_INBOUND_QUEUE_CAP);
 
         // Spawn bounded accept loop for incoming iroh QUIC connections.
         let accept_ep = endpoint.clone();
@@ -367,7 +510,7 @@ async fn handle_incoming_connection(
     _session_name: String,
     editor_secret: [u8; 32],
     readonly_secret: [u8; 32],
-    peer_in_tx: mpsc::UnboundedSender<PeerInbound>,
+    peer_in_tx: mpsc::Sender<PeerInbound>,
 ) {
     let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
     let peer_id = PeerId::from_bytes(*conn.remote_id().as_bytes());
@@ -410,7 +553,7 @@ async fn handle_incoming_connection(
             &mut send,
             &HostMsg::Reject {
                 reason: format!(
-                    "protocol version mismatch (host={PROTOCOL_VERSION}, client={protocol_version})"
+                    "FLMP version mismatch — update both computers to the latest FLMP (host protocol v{PROTOCOL_VERSION}, yours v{protocol_version})"
                 ),
             },
         )
@@ -462,7 +605,7 @@ async fn handle_incoming_connection(
         role,
     };
 
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<HostMsg>();
+    let (out_tx, mut out_rx) = mpsc::channel::<HostMsg>(PEER_OUTBOUND_QUEUE_CAP);
     if peer_in_tx
         .send(PeerInbound::Connected {
             conn_id,
@@ -470,6 +613,7 @@ async fn handle_incoming_connection(
             conn: conn.clone(),
             tx: out_tx,
         })
+        .await
         .is_err()
     {
         return;
@@ -485,17 +629,16 @@ async fn handle_incoming_connection(
         let _ = send.finish();
     });
 
-    // Datagram reader task (ephemeral mid-drag previews & presence).
+    // Datagram reader task (ephemeral mid-drag previews & presence; drops cleanly under backpressure).
     let dg_conn = conn.clone();
     let dg_tx = peer_in_tx.clone();
     let dg_handle = tokio::spawn(async move {
         while let Ok(bytes) = dg_conn.read_datagram().await {
-            if let Ok(msg) = decode_datagram_msg::<DatagramMsg>(&bytes)
-                && dg_tx
-                    .send(PeerInbound::Datagram { peer: peer_id, msg })
-                    .is_err()
-            {
-                break;
+            if let Ok(msg) = decode_datagram_msg::<DatagramMsg>(&bytes) {
+                match dg_tx.try_send(PeerInbound::Datagram { peer: peer_id, msg }) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                    Err(mpsc::error::TrySendError::Closed(_)) => break,
+                }
             }
         }
     });
@@ -515,7 +658,7 @@ async fn handle_incoming_connection(
                     let _permit = permit;
                     match read_bulk_uni::<BulkStreamMsg>(uni_recv).await {
                         Ok(msg) => {
-                            let _ = tx.send(PeerInbound::Bulk { peer: peer_id, msg });
+                            let _ = tx.send(PeerInbound::Bulk { peer: peer_id, msg }).await;
                         }
                         Err(err) => {
                             debug!(%err, peer = %peer_id, "bulk stream read failed");
@@ -528,10 +671,11 @@ async fn handle_incoming_connection(
         None
     };
 
-    // Reliable ClientMsg reader loop.
+    // Reliable ClientMsg reader loop (awaits bounded channel so QUIC flow control slows flooding peers).
     while let Ok(msg) = read_frame::<ClientMsg>(&mut recv).await {
         if peer_in_tx
             .send(PeerInbound::StreamMsg { peer: peer_id, msg })
+            .await
             .is_err()
         {
             break;
@@ -543,10 +687,12 @@ async fn handle_incoming_connection(
     }
     dg_handle.abort();
     writer_handle.abort();
-    let _ = peer_in_tx.send(PeerInbound::Disconnected {
-        conn_id,
-        peer: peer_id,
-    });
+    let _ = peer_in_tx
+        .send(PeerInbound::Disconnected {
+            conn_id,
+            peer: peer_id,
+        })
+        .await;
 }
 
 fn spawn_broadcast_bulk(
@@ -574,7 +720,7 @@ async fn run_host_actor(
     mut journal: Option<OpJournal>,
     mut cmd_rx: mpsc::UnboundedReceiver<HostCommand>,
     evt_tx: mpsc::UnboundedSender<HostEvent>,
-    mut peer_in_rx: mpsc::UnboundedReceiver<PeerInbound>,
+    mut peer_in_rx: mpsc::Receiver<PeerInbound>,
     endpoint: Endpoint,
 ) {
     let mut peers: HashMap<PeerId, ConnectedPeer> = HashMap::new();
@@ -670,7 +816,7 @@ async fn run_host_actor(
                         if engine.acquire_baton(host_id).is_ok() {
                             let _ = evt_tx.send(HostEvent::BatonChanged(Some(host_id)));
                             for p in peers.values() {
-                                let _ = p.tx.send(HostMsg::BatonChanged { holder: Some(host_id) });
+                                p.send_bounded(HostMsg::BatonChanged { holder: Some(host_id) });
                             }
                         }
                     }
@@ -678,9 +824,30 @@ async fn run_host_actor(
                         if engine.release_baton(host_id) {
                             let _ = evt_tx.send(HostEvent::BatonChanged(None));
                             for p in peers.values() {
-                                let _ = p.tx.send(HostMsg::BatonChanged { holder: None });
+                                p.send_bounded(HostMsg::BatonChanged { holder: None });
                             }
                         }
+                    }
+                    HostCommand::LocalStructureChanged { topology, summary } => {
+                        let clean = sanitize_display_name(&summary, 120);
+                        // Auto-claim soft structure baton if currently free so peers know who is adding plugins.
+                        if engine.baton_holder().is_none() && engine.acquire_baton(host_id).is_ok() {
+                            let _ = evt_tx.send(HostEvent::BatonChanged(Some(host_id)));
+                            for p in peers.values() {
+                                p.send_bounded(HostMsg::BatonChanged { holder: Some(host_id) });
+                            }
+                        }
+                        let notice = StructureNotice {
+                            peer: host_id,
+                            topology,
+                            summary: clean,
+                        };
+                        for p in peers.values() {
+                            p.send_bounded(HostMsg::StructureActivity(notice.clone()));
+                        }
+                    }
+                    HostCommand::UpdateTopology(topology) => {
+                        engine.set_topology(topology);
                     }
                     HostCommand::CommitCheckpoint {
                         checkpoint_rev,
@@ -691,6 +858,7 @@ async fn run_host_actor(
                         uncompressed_size,
                         summary,
                         required_plugins,
+                        bundled_samples,
                         payload,
                     } => {
                         if engine.baton_holder() == Some(host_id) || engine.baton_holder().is_none() {
@@ -698,6 +866,8 @@ async fn run_host_actor(
                                 let _ = j.truncate();
                             }
                             let is_fork = engine.record_checkpoint(new_hash, parent_hash, true);
+                            let proj_gen = engine.project_generation();
+                            let topo = engine.topology();
                             let bulk = BulkStreamMsg::CheckpointDelta {
                                 checkpoint_rev,
                                 author: host_id,
@@ -710,31 +880,106 @@ async fn run_host_actor(
                                 parent_hash,
                                 mirror_rev,
                                 is_fork,
+                                bundled_samples,
                             };
                             if base_hash.is_none() {
                                 starter_checkpoint = Some(bulk.clone());
                             }
                             spawn_broadcast_bulk(&peers, None, bulk);
+                            let gen_msg = HostMsg::GenerationChanged {
+                                project_generation: proj_gen,
+                                head_checkpoint_hash: engine.head_checkpoint_hash(),
+                                topology: topo,
+                            };
+                            for p in peers.values() {
+                                p.send_bounded(gen_msg.clone());
+                            }
+                            let _ = evt_tx.send(HostEvent::GenerationChanged {
+                                project_generation: proj_gen,
+                                head_checkpoint_hash: engine.head_checkpoint_hash(),
+                                topology: topo,
+                            });
                             // Automatically release structural baton once host publishes save.
                             if engine.release_baton(host_id) {
                                 let _ = evt_tx.send(HostEvent::BatonChanged(None));
                                 for p in peers.values() {
-                                    let _ = p.tx.send(HostMsg::BatonChanged { holder: None });
+                                    p.send_bounded(HostMsg::BatonChanged { holder: None });
                                 }
                             }
                         } else {
                             warn!("host cannot commit checkpoint while another peer holds the baton");
                         }
                     }
+                    HostCommand::ConfirmRemoteCheckpoint {
+                        checkpoint_rev,
+                        author,
+                        base_hash,
+                        parent_hash,
+                        mirror_rev,
+                        new_hash,
+                        uncompressed_size,
+                        summary,
+                        required_plugins,
+                        bundled_samples,
+                        payload,
+                        promote_head,
+                    } => {
+                        let is_fork = engine.record_checkpoint(new_hash, parent_hash, promote_head);
+                        let clean_summary = sanitize_display_name(&summary, 128);
+                        let fwd = BulkStreamMsg::CheckpointDelta {
+                            checkpoint_rev,
+                            author,
+                            base_hash,
+                            new_hash,
+                            uncompressed_size,
+                            summary: clean_summary,
+                            required_plugins,
+                            payload,
+                            parent_hash,
+                            mirror_rev,
+                            is_fork,
+                            bundled_samples,
+                        };
+                        if base_hash.is_none() && (promote_head || !is_fork) {
+                            starter_checkpoint = Some(fwd.clone());
+                        }
+                        spawn_broadcast_bulk(&peers, Some(author), fwd);
+                        if promote_head || !is_fork {
+                            let proj_gen = engine.project_generation();
+                            let topo = engine.topology();
+                            let gen_msg = HostMsg::GenerationChanged {
+                                project_generation: proj_gen,
+                                head_checkpoint_hash: engine.head_checkpoint_hash(),
+                                topology: topo,
+                            };
+                            for p in peers.values() {
+                                p.send_bounded(gen_msg.clone());
+                            }
+                            let _ = evt_tx.send(HostEvent::GenerationChanged {
+                                project_generation: proj_gen,
+                                head_checkpoint_hash: engine.head_checkpoint_hash(),
+                                topology: topo,
+                            });
+                        }
+                        if engine.release_baton(author) {
+                            let _ = evt_tx.send(HostEvent::BatonChanged(None));
+                            for p in peers.values() {
+                                p.send_bounded(HostMsg::BatonChanged { holder: None });
+                            }
+                        }
+                    }
                     HostCommand::ProposeNotes(batch) => {
                         if let Ok(rev) = engine.commit_notes(host_id, batch.clone()) {
+                            if let Some(j) = &mut journal {
+                                j.push_notes(rev, host_id, batch.clone());
+                            }
                             let msg = HostMsg::NotesCommitted {
                                 rev,
                                 actor: host_id,
                                 batch: batch.clone(),
                             };
                             for p in peers.values() {
-                                let _ = p.tx.send(msg.clone());
+                                p.send_bounded(msg.clone());
                             }
                             let _ = evt_tx.send(HostEvent::NotesCommitted {
                                 rev,
@@ -761,7 +1006,7 @@ async fn run_host_actor(
                                 offer,
                             };
                             for p in peers.values() {
-                                let _ = p.tx.send(msg.clone());
+                                p.send_bounded(msg.clone());
                             }
                         }
                     }
@@ -798,7 +1043,7 @@ async fn run_host_actor(
                             if chunk_requesters.len() < MAX_TRACKED_CHUNKS {
                                 chunk_requesters.entry(hash).or_default().insert(host_id);
                             }
-                            let _ = p.tx.send(HostMsg::ServeChunk { hash });
+                            p.send_bounded(HostMsg::ServeChunk { hash });
                         }
                     }
                     HostCommand::QuerySnapshot(reply) => {
@@ -826,7 +1071,7 @@ async fn run_host_actor(
                     } => {
                         let pid = info.id;
                         if !peers.contains_key(&pid) && peers.len() >= MAX_SESSION_PEERS {
-                            let _ = tx.send(HostMsg::Reject {
+                            let _ = tx.try_send(HostMsg::Reject {
                                 reason: "session is full".into(),
                             });
                             conn.close(1u32.into(), b"session full");
@@ -846,14 +1091,14 @@ async fn run_host_actor(
                         }
                         engine.add_peer(info.clone());
                         let snapshot = engine.snapshot();
-                        let _ = tx.send(HostMsg::Welcome {
+                        let _ = tx.try_send(HostMsg::Welcome {
                             session_name: engine.session_name().to_string(),
                             assigned_peer: info.clone(),
                             snapshot,
                         });
                         for (&existing_id, existing) in &peers {
                             if existing_id != pid {
-                                let _ = existing.tx.send(HostMsg::PeerJoined(info.clone()));
+                                existing.send_bounded(HostMsg::PeerJoined(info.clone()));
                             }
                         }
                         if let Some(ckpt) = starter_checkpoint.clone() {
@@ -863,12 +1108,20 @@ async fn run_host_actor(
                             });
                         }
                         for (owner, offer) in active_asset_offers.values() {
-                            let _ = tx.send(HostMsg::AssetAvailable {
+                            let _ = tx.try_send(HostMsg::AssetAvailable {
                                 owner: *owner,
                                 offer: offer.clone(),
                             });
                         }
-                        peers.insert(pid, ConnectedPeer { conn_id, conn, tx });
+                        peers.insert(
+                            pid,
+                            ConnectedPeer {
+                                conn_id,
+                                conn,
+                                tx,
+                                rate: PeerRateLimiter::new(std::time::Instant::now()),
+                            },
+                        );
                         info!(peer = %pid, name = %info.name, role = ?info.role, "peer joined session");
                         let _ = evt_tx.send(HostEvent::PeerJoined(info));
                     }
@@ -878,7 +1131,7 @@ async fn run_host_actor(
                             peer,
                             msg,
                             &mut engine,
-                            &peers,
+                            &mut peers,
                             &mut chunk_owners,
                             &mut active_asset_offers,
                             &mut chunk_requesters,
@@ -887,6 +1140,13 @@ async fn run_host_actor(
                         );
                     }
                     PeerInbound::Datagram { peer, msg } => {
+                        let now_inst = std::time::Instant::now();
+                        if !peers
+                            .get_mut(&peer)
+                            .is_some_and(|p| p.rate.allow_datagram(now_inst))
+                        {
+                            continue;
+                        }
                         match msg {
                             DatagramMsg::PreviewOp { seq, target, value, .. } => {
                                 if value.is_valid() && engine.can_preview(peer, target, now_unix_ms()) {
@@ -940,6 +1200,7 @@ async fn run_host_actor(
                                 parent_hash,
                                 mirror_rev,
                                 is_fork: _,
+                                bundled_samples,
                             } => {
                                 let allowed = match engine.baton_holder() {
                                     Some(holder) => holder == peer,
@@ -954,36 +1215,16 @@ async fn run_host_actor(
                                     || summary.len() > 256
                                     || required_plugins.len() > 512
                                     || required_plugins.iter().any(|p| p.len() > 128)
+                                    || bundled_samples.len() > 256
                                 {
                                     warn!(%peer, "rejected out-of-bounds checkpoint delta metadata");
                                     continue;
                                 }
-                                let is_fork = engine.record_checkpoint(new_hash, parent_hash, false);
+                                // Do NOT mutate `engine.head_checkpoint_hash` or broadcast to other peers
+                                // until the host daemon reconstructs and BLAKE3-verifies the `.flp`
+                                // and sends `HostCommand::ConfirmRemoteCheckpoint`.
+                                let is_fork = engine.is_checkpoint_fork(new_hash, parent_hash);
                                 let clean_summary = sanitize_display_name(&summary, 128);
-                                let fwd = BulkStreamMsg::CheckpointDelta {
-                                    checkpoint_rev,
-                                    author: peer,
-                                    base_hash,
-                                    new_hash,
-                                    uncompressed_size,
-                                    summary: clean_summary.clone(),
-                                    required_plugins: required_plugins.clone(),
-                                    payload: payload.clone(),
-                                    parent_hash,
-                                    mirror_rev,
-                                    is_fork,
-                                };
-                                // Only promote non-fork self-contained checkpoints as the late-join starter.
-                                if base_hash.is_none() && !is_fork {
-                                    starter_checkpoint = Some(fwd.clone());
-                                }
-                                spawn_broadcast_bulk(&peers, Some(peer), fwd);
-                                if engine.release_baton(peer) {
-                                    let _ = evt_tx.send(HostEvent::BatonChanged(None));
-                                    for p in peers.values() {
-                                        let _ = p.tx.send(HostMsg::BatonChanged { holder: None });
-                                    }
-                                }
                                 let _ = evt_tx.send(HostEvent::CheckpointReceived {
                                     checkpoint_rev,
                                     author: peer,
@@ -995,6 +1236,7 @@ async fn run_host_actor(
                                     uncompressed_size,
                                     summary: clean_summary,
                                     required_plugins,
+                                    bundled_samples,
                                     payload,
                                 });
                             }
@@ -1058,9 +1300,9 @@ async fn run_host_actor(
                             chunk_requesters.retain(|_, reqs| !reqs.is_empty());
                             info!(%peer, "peer left session");
                             for p in peers.values() {
-                                let _ = p.tx.send(HostMsg::PeerLeft { peer });
+                                p.send_bounded(HostMsg::PeerLeft { peer });
                                 if prev_baton == Some(peer) {
-                                    let _ = p.tx.send(HostMsg::BatonChanged { holder: None });
+                                    p.send_bounded(HostMsg::BatonChanged { holder: None });
                                 }
                             }
                             if prev_baton == Some(peer) {
@@ -1074,7 +1316,7 @@ async fn run_host_actor(
             _ = journal_tick.tick() => {
                 engine.gc_leases(now_unix_ms());
                 if let Some(j) = &mut journal
-                    && let Err(err) = j.flush_if_dirty(false) {
+                    && let Err(err) = j.flush_if_dirty(true) {
                         warn!(%err, "failed to flush op journal");
                     }
             }
@@ -1099,33 +1341,53 @@ fn handle_peer_stream_msg(
     peer: PeerId,
     msg: ClientMsg,
     engine: &mut HostEngine,
-    peers: &HashMap<PeerId, ConnectedPeer>,
+    peers: &mut HashMap<PeerId, ConnectedPeer>,
     chunk_owners: &mut HashMap<[u8; 32], PeerId>,
     active_asset_offers: &mut HashMap<[u8; 32], (PeerId, AssetOffer)>,
     chunk_requesters: &mut HashMap<[u8; 32], HashSet<PeerId>>,
     journal: &mut Option<OpJournal>,
     evt_tx: &mpsc::UnboundedSender<HostEvent>,
 ) {
+    let now_inst = std::time::Instant::now();
     match msg {
-        ClientMsg::ProposeOps { client_seq, ops } => {
+        ClientMsg::ProposeOps {
+            client_seq,
+            project_generation,
+            ops,
+        } => {
             if ops.len() > MAX_OPS_PER_BATCH {
                 warn!(%peer, count = ops.len(), "dropped oversized ProposeOps batch");
+                return;
+            }
+            if !peers
+                .get_mut(&peer)
+                .is_some_and(|p| p.rate.allow_ops(now_inst, ops.len()))
+            {
+                debug!(%peer, count = ops.len(), "rate-limited ProposeOps");
                 return;
             }
             let now = now_unix_ms();
             let mut committed = Vec::new();
             for op in ops {
                 let target = op.target;
-                match engine.apply_op(peer, op, now) {
+                match engine.apply_op_in_generation(peer, project_generation, op, now) {
                     Ok(Some(stamped)) => committed.push(stamped),
                     Ok(None) => {}
                     Err(reason) => {
                         if let Some(p) = peers.get(&peer) {
-                            let _ = p.tx.send(HostMsg::OpRejected {
+                            let is_stale = matches!(
+                                reason,
+                                flmp_protocol::RejectReason::StaleGeneration { .. }
+                            );
+                            p.send_bounded(HostMsg::OpRejected {
                                 client_seq,
                                 target,
                                 reason: reason.to_string(),
-                                authoritative_value: engine.mirror().get(&target).cloned(),
+                                authoritative_value: if is_stale {
+                                    None
+                                } else {
+                                    engine.mirror().get(&target).cloned()
+                                },
                             });
                         }
                     }
@@ -1138,36 +1400,71 @@ fn handle_peer_stream_msg(
             }
         }
         ClientMsg::RequestUndo => {
+            if !peers
+                .get_mut(&peer)
+                .is_some_and(|p| p.rate.allow_control(now_inst))
+            {
+                return;
+            }
             if let UndoResult::Applied(stamped) = engine.undo(peer, now_unix_ms()) {
                 let _ = evt_tx.send(HostEvent::ApplyToLocalFl(vec![stamped.op.clone()]));
                 broadcast_commit(peers, journal, vec![stamped], engine.root_hash(), evt_tx);
             }
         }
-        ClientMsg::AcquireBaton => match engine.acquire_baton(peer) {
-            Ok(holder) => {
-                let _ = evt_tx.send(HostEvent::BatonChanged(Some(holder)));
-                for p in peers.values() {
-                    let _ = p.tx.send(HostMsg::BatonChanged {
-                        holder: Some(holder),
-                    });
+        ClientMsg::AcquireBaton => {
+            if !peers
+                .get_mut(&peer)
+                .is_some_and(|p| p.rate.allow_control(now_inst))
+            {
+                return;
+            }
+            match engine.acquire_baton(peer) {
+                Ok(holder) => {
+                    let _ = evt_tx.send(HostEvent::BatonChanged(Some(holder)));
+                    for p in peers.values() {
+                        p.send_bounded(HostMsg::BatonChanged {
+                            holder: Some(holder),
+                        });
+                    }
                 }
-            }
-            Err(reason) => {
-                debug!(%peer, %reason, "baton acquire denied");
-            }
-        },
-        ClientMsg::ReleaseBaton => {
-            if engine.release_baton(peer) {
-                let _ = evt_tx.send(HostEvent::BatonChanged(None));
-                for p in peers.values() {
-                    let _ = p.tx.send(HostMsg::BatonChanged { holder: None });
+                Err(reason) => {
+                    debug!(%peer, %reason, "baton acquire denied");
                 }
             }
         }
-        ClientMsg::ProposeNotes { batch } => {
-            if let Ok(rev) = engine.commit_notes(peer, batch.clone()) {
+        ClientMsg::ReleaseBaton => {
+            if !peers
+                .get_mut(&peer)
+                .is_some_and(|p| p.rate.allow_control(now_inst))
+            {
+                return;
+            }
+            if engine.release_baton(peer) {
+                let _ = evt_tx.send(HostEvent::BatonChanged(None));
                 for p in peers.values() {
-                    let _ = p.tx.send(HostMsg::NotesCommitted {
+                    p.send_bounded(HostMsg::BatonChanged { holder: None });
+                }
+            }
+        }
+        ClientMsg::ProposeNotes {
+            project_generation,
+            batch,
+        } => {
+            if !peers
+                .get_mut(&peer)
+                .is_some_and(|p| p.rate.allow_notes(now_inst))
+            {
+                debug!(%peer, "rate-limited ProposeNotes");
+                return;
+            }
+            if let Ok(rev) =
+                engine.commit_notes_in_generation(peer, project_generation, batch.clone())
+            {
+                if let Some(j) = journal {
+                    j.push_notes(rev, peer, batch.clone());
+                }
+                for p in peers.values() {
+                    p.send_bounded(HostMsg::NotesCommitted {
                         rev,
                         actor: peer,
                         batch: batch.clone(),
@@ -1180,7 +1477,55 @@ fn handle_peer_stream_msg(
                 });
             }
         }
+        ClientMsg::StructureChanged { topology, summary } => {
+            if !peers
+                .get_mut(&peer)
+                .is_some_and(|p| p.rate.allow_control(now_inst))
+            {
+                return;
+            }
+            if engine.peer(&peer).is_some_and(|p| p.role.can_edit()) {
+                let clean = sanitize_display_name(&summary, 120);
+                // Auto-claim soft structure baton if free so peers know immediately.
+                if engine.baton_holder().is_none() && engine.acquire_baton(peer).is_ok() {
+                    let _ = evt_tx.send(HostEvent::BatonChanged(Some(peer)));
+                    for p in peers.values() {
+                        p.send_bounded(HostMsg::BatonChanged { holder: Some(peer) });
+                    }
+                }
+                let notice = StructureNotice {
+                    peer,
+                    topology,
+                    summary: clean,
+                };
+                for (&pid, p) in peers.iter() {
+                    if pid != peer {
+                        p.send_bounded(HostMsg::StructureActivity(notice.clone()));
+                    }
+                }
+                let _ = evt_tx.send(HostEvent::StructureActivity(notice));
+            }
+        }
+        ClientMsg::UpdateTopology(topology) => {
+            if !peers
+                .get_mut(&peer)
+                .is_some_and(|p| p.rate.allow_control(now_inst))
+            {
+                return;
+            }
+            if engine.peer(&peer).is_some_and(|p| p.role.can_edit()) && engine.topology().is_none()
+            {
+                engine.set_topology(topology);
+            }
+        }
         ClientMsg::AnnounceAsset(offer) => {
+            if !peers
+                .get_mut(&peer)
+                .is_some_and(|p| p.rate.allow_announce(now_inst))
+            {
+                debug!(%peer, "rate-limited AnnounceAsset");
+                return;
+            }
             if engine.peer(&peer).is_some_and(|p| p.role.can_edit())
                 && offer.is_valid()
                 && chunk_owners.len().saturating_add(offer.chunks.len()) <= MAX_TRACKED_CHUNKS
@@ -1193,9 +1538,9 @@ fn handle_peer_stream_msg(
                 {
                     active_asset_offers.insert(offer.file_hash, (peer, offer.clone()));
                 }
-                for (&pid, p) in peers {
+                for (&pid, p) in peers.iter() {
                     if pid != peer {
-                        let _ = p.tx.send(HostMsg::AssetAvailable {
+                        p.send_bounded(HostMsg::AssetAvailable {
                             owner: peer,
                             offer: offer.clone(),
                         });
@@ -1205,6 +1550,13 @@ fn handle_peer_stream_msg(
             }
         }
         ClientMsg::RequestChunk { hash } => {
+            if !peers
+                .get_mut(&peer)
+                .is_some_and(|p| p.rate.allow_chunk_req(now_inst))
+            {
+                debug!(%peer, "rate-limited RequestChunk");
+                return;
+            }
             if let Some(&owner) = chunk_owners.get(&hash)
                 && owner != peer
             {
@@ -1216,19 +1568,27 @@ fn handle_peer_stream_msg(
                     if owner == host_id {
                         let _ = evt_tx.send(HostEvent::ChunkRequested { hash });
                     } else if let Some(p) = peers.get(&owner) {
-                        let _ = p.tx.send(HostMsg::ServeChunk { hash });
+                        p.send_bounded(HostMsg::ServeChunk { hash });
                     }
                 }
             }
         }
         ClientMsg::RequestSnapshot => {
-            if let Some(p) = peers.get(&peer) {
-                let _ = p.tx.send(HostMsg::Snapshot(engine.snapshot()));
+            // Rate-limit snapshots per peer (2s cooldown) so a listen-only or misbehaving client
+            // can never spam snapshots to exhaust host memory/CPU.
+            if let Some(p) = peers.get_mut(&peer) {
+                if p.rate.allow_snapshot(now_inst) {
+                    p.send_bounded(HostMsg::Snapshot(engine.snapshot()));
+                } else {
+                    debug!(%peer, "rate-limited repeated RequestSnapshot");
+                }
             }
         }
         ClientMsg::Ping { nonce } => {
-            if let Some(p) = peers.get(&peer) {
-                let _ = p.tx.send(HostMsg::Pong {
+            if let Some(p) = peers.get_mut(&peer)
+                && p.rate.allow_control(now_inst)
+            {
+                p.send_bounded(HostMsg::Pong {
                     nonce,
                     server_time_ms: now_unix_ms(),
                 });
@@ -1254,11 +1614,49 @@ fn broadcast_commit(
     }
     let msg = HostMsg::CommitOps { ops, root_hash };
     for p in peers.values() {
-        let _ = p.tx.send(msg.clone());
+        p.send_bounded(msg.clone());
     }
     let _ = evt_tx.send(HostEvent::Committed {
         rev,
         count,
         root_hash,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_rate_limiter_enforces_snapshot_cooldown_and_op_burst_caps() {
+        let t0 = std::time::Instant::now();
+        let mut lim = PeerRateLimiter::new(t0);
+
+        // Snapshot cooldown: first allowed, immediate repeat rejected, allowed after 2s.
+        assert!(lim.allow_snapshot(t0));
+        assert!(!lim.allow_snapshot(t0 + Duration::from_millis(500)));
+        assert!(lim.allow_snapshot(t0 + SNAPSHOT_RATE_LIMIT));
+
+        // ProposeOps: up to MAX_OP_BATCHES_PER_SEC batches / MAX_OPS_PER_SEC ops per second.
+        for _ in 0..MAX_OP_BATCHES_PER_SEC {
+            assert!(lim.allow_ops(t0, 4));
+        }
+        assert!(
+            !lim.allow_ops(t0, 1),
+            "61st batch in same second must be rate-limited"
+        );
+        // Window resets cleanly after 1 second.
+        let t1 = t0 + Duration::from_secs(1);
+        assert!(lim.allow_ops(t1, 16));
+
+        // Control messages & datagrams also enforce per-second caps.
+        for _ in 0..MAX_CONTROL_MSGS_PER_SEC {
+            assert!(lim.allow_control(t1));
+        }
+        assert!(!lim.allow_control(t1));
+        for _ in 0..MAX_DATAGRAMS_PER_SEC {
+            assert!(lim.allow_datagram(t1));
+        }
+        assert!(!lim.allow_datagram(t1));
+    }
 }

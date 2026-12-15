@@ -20,7 +20,7 @@ use flmp_net::{
     ClientCommand, ClientConfig, ClientEvent, HostCommand, HostConfig, HostEvent, InviteTicket,
     NetMode, SessionClient, SessionHost,
 };
-use flmp_protocol::{OpJournal, StateMirror};
+use flmp_protocol::OpJournal;
 use iroh::RelayUrl;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -403,15 +403,10 @@ async fn run_cli(cli: Cli) -> Result<()> {
             public_relay,
             mock_fl,
         } => {
-            let ops = OpJournal::replay(&journal)
+            let (mirror, op_count, note_count) = OpJournal::replay_into_mirror(&journal)
                 .with_context(|| format!("replaying journal {}", journal.display()))?;
-            let mut mirror = StateMirror::new();
-            for op in &ops {
-                mirror.apply_stamped(op);
-            }
             println!(
-                "Recovered {} ops (rev {}) from {}",
-                ops.len(),
+                "Recovered {op_count} ops and {note_count} piano roll batches (rev {}) from {}",
                 mirror.rev(),
                 journal.display()
             );
@@ -538,7 +533,10 @@ async fn run_host_loop(
                             selected_mixer,
                         });
                     }
-                    BridgeEvent::LocalPianoRollDirty { .. } => {}
+                    BridgeEvent::LocalPianoRollDirty { .. }
+                    | BridgeEvent::LocalTopology(_)
+                    | BridgeEvent::LocalStructureDirty { .. }
+                    | BridgeEvent::ProjectLoaded { .. } => {}
                 }
             }
             Some(hevt) = host.evt_rx.recv() => {
@@ -574,6 +572,12 @@ async fn run_host_loop(
                     }
                     HostEvent::AssetAvailable { offer, .. } => {
                         println!("[ASSET] {} ({} bytes)", offer.file_name, offer.total_bytes);
+                    }
+                    HostEvent::StructureActivity(n) => {
+                        println!("[STRUCT] {} changed structure: {}", n.peer, n.summary);
+                    }
+                    HostEvent::GenerationChanged { project_generation, .. } => {
+                        println!("[NET] Project generation -> {project_generation}");
                     }
                     HostEvent::ChunkRequested { .. }
                     | HostEvent::CasChunkReceived { .. }
@@ -650,7 +654,10 @@ async fn run_client_loop(
                             selected_mixer,
                         });
                     }
-                    BridgeEvent::LocalPianoRollDirty { .. } => {}
+                    BridgeEvent::LocalPianoRollDirty { .. }
+                    | BridgeEvent::LocalTopology(_)
+                    | BridgeEvent::LocalStructureDirty { .. }
+                    | BridgeEvent::ProjectLoaded { .. } => {}
                 }
             }
             Some(cevt) = client.evt_rx.recv() => {
@@ -689,6 +696,12 @@ async fn run_client_loop(
                     }
                     ClientEvent::AssetAvailable { offer, .. } => {
                         println!("[ASSET] {} ({} bytes)", offer.file_name, offer.total_bytes);
+                    }
+                    ClientEvent::StructureActivity(n) => {
+                        println!("[STRUCT] {} changed structure: {}", n.peer, n.summary);
+                    }
+                    ClientEvent::GenerationChanged { project_generation, .. } => {
+                        println!("[NET] Project generation -> {project_generation}");
                     }
                     ClientEvent::ChunkRequested { .. }
                     | ClientEvent::CasChunkReceived { .. }

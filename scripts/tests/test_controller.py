@@ -34,6 +34,11 @@ def install_fl_mocks():
         "chan_target": {0: 0, 1: 1},
         "chan_name": {0: "Kick", 1: "Snare"},
         "chan_color": {0: 0, 1: 0},
+        "chan_type": {0: 0, 1: 0},
+        "plugin_names": {},  # (idx, slot) -> original plugin name
+        "fx_slot_mute": {},  # (track, slot) -> bool
+        "fx_slot_mix": {},  # (track, slot) -> float
+        "hints": [],
         "grid": {},  # (pat, ch, step) -> 0/1
         "pattern": 1,
         "pattern_beats": {1: 4, 2: 4},
@@ -69,11 +74,22 @@ def install_fl_mocks():
     midi.VER_Minor = 1
     midi.VER_Release = 2
     midi.PL_LoadOk = 100
+    midi.PL_LoadError = 101
+    midi.CE_New = 0
+    midi.CE_Delete = 1
+    midi.CE_Replace = 2
+    midi.CE_Rename = 3
+    midi.CE_Select = 4
+    midi.CT_Sampler = 0
+    midi.CT_GenPlug = 2
+    midi.CT_AudioClip = 4
     midi.CR_HighlightChannels = 1
     midi.widPianoRoll = 3
     midi.widPluginEffect = 6
     midi.widPluginGenerator = 7
     midi.FPT_Menu = 90
+    midi.FPT_Save = 92
+    midi.FPT_SaveNew = 93
 
     device = types.ModuleType("device")
     device.isAssigned = lambda: True
@@ -141,6 +157,11 @@ def install_fl_mocks():
     mixer.setEqFrequency = lambda t, b, v, pm=0: state["mixer_eq_freq"].__setitem__((t, b), v)
     mixer.getEqBandwidth = lambda t, b: state["mixer_eq_bw"].get((t, b), 0.5)
     mixer.setEqBandwidth = lambda t, b, v, pm=0: state["mixer_eq_bw"].__setitem__((t, b), v)
+    mixer.getSlotCount = lambda: 10
+    mixer.getPluginMuteState = lambda t, s: state["fx_slot_mute"].get((t, s), True)
+    mixer.setPluginMuteState = lambda t, s, v: state["fx_slot_mute"].__setitem__((t, s), bool(v))
+    mixer.getPluginMixLevel = lambda t, s: state["fx_slot_mix"].get((t, s), 1.0)
+    mixer.setPluginMixLevel = lambda t, s, v: state["fx_slot_mix"].__setitem__((t, s), float(v))
     mixer.getActiveEffectIndex = lambda: state["active_effect"]
     mixer.getTrackName = lambda t: state["mixer_name"][t]
     mixer.setTrackName = lambda t, s: state["mixer_name"].__setitem__(t, s)
@@ -151,7 +172,8 @@ def install_fl_mocks():
 
     # Official FL Studio channel signatures (enforcing mode / pickupMode / value / useGlobalIndex).
     channels = types.ModuleType("channels")
-    channels.channelCount = lambda global_mode=0: 2
+    channels.channelCount = lambda global_mode=0: len(state["chan_name"])
+    channels.getChannelType = lambda c, g=False: state["chan_type"].get(c, 0)
     channels.selectedChannel = lambda a=0, b=0, g=1: state["selected_channel"]
     channels.selectOneChannel = lambda c, g=False: state.__setitem__("selected_channel", c)
 
@@ -246,6 +268,7 @@ def install_fl_mocks():
 
     plugins = types.ModuleType("plugins")
     plugins.isValid = lambda idx, slot=-1: (idx, slot) in state["valid_plugins"]
+    plugins.getPluginName = lambda idx, slot=-1, userName=0: state["plugin_names"].get((idx, slot), "")
 
     transport = types.ModuleType("transport")
 
@@ -268,6 +291,7 @@ def install_fl_mocks():
     ui.enter = lambda: state["menu_events"].append(("enter",))
     ui.crDisplayRect = lambda *args: state["highlights"].append(("cr", args))
     ui.miDisplayRect = lambda *args: state["highlights"].append(("mi", args))
+    ui.setHintMsg = lambda msg: state["hints"].append(msg)
 
     for name, mod in [
         ("midi", midi),
@@ -555,6 +579,84 @@ class ControllerTests(unittest.TestCase):
         self.assertAlmostEqual(state["mixer_eq_bw"][(1, 2)], 0.44, places=5)
         self.assertTrue(state["mixer_arm"][1])
         self.assertFalse(state["mixer_slots"][1])
+
+    def test_v3_topology_guard_fx_slot_sync_hints_and_save_trigger(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+        state["sysex_out"].clear()
+
+        # 1. Renaming a channel (CE_Rename) must NOT emit MSG_STRUCTURE_DIRTY!
+        state["chan_name"][0] = "Punchy Kick"
+        ctrl.OnDirtyChannel(0, sys.modules["midi"].CE_Rename)
+        dirty_msgs = [ctrl.parse_frame(w)[0] for w in state["sysex_out"] if ctrl.parse_frame(w)[0] == ctrl.MSG_STRUCTURE_DIRTY]
+        self.assertEqual(dirty_msgs, [])
+
+        # 2. Adding a generator (CE_New) immediately emits MSG_STRUCTURE_DIRTY with plugin name.
+        state["chan_name"][2] = "FL Keys"
+        state["chan_type"][2] = 2
+        state["chan_vol"][2] = 0.78
+        state["chan_pan"][2] = 0.0
+        state["chan_pitch"][2] = 0.0
+        state["chan_mute"][2] = False
+        state["chan_solo"][2] = False
+        state["chan_target"][2] = 0
+        state["chan_color"][2] = 0
+        state["valid_plugins"].add((2, -1))
+        state["plugin_names"][(2, -1)] = "FL Keys"
+        ctrl.OnDirtyChannel(2, sys.modules["midi"].CE_New)
+        dirty_frames = [
+            ctrl.parse_frame(w)[4]
+            for w in state["sysex_out"]
+            if ctrl.parse_frame(w)[0] == ctrl.MSG_STRUCTURE_DIRTY
+        ]
+        self.assertEqual(len(dirty_frames), 1)
+        ch_cnt, fx_cnt, _topo_h, slen = struct.unpack_from("<HHQB", dirty_frames[0], 0)
+        summary = dirty_frames[0][13 : 13 + slen].decode("utf-8")
+        self.assertEqual(ch_cnt, 3)
+        self.assertEqual(fx_cnt, 0)
+        self.assertIn("FL Keys", summary)
+
+        # 3. Adding a Mixer FX slot is caught on topology scan + FX mix/mute sync round-trips cleanly.
+        state["sysex_out"].clear()
+        state["valid_plugins"].add((1, 0))
+        state["plugin_names"][(1, 0)] = "Fruity Delay 3"
+        ctrl._check_topology_and_playlist(ctrl.time.monotonic(), force=True)
+        fx_dirty = [
+            ctrl.parse_frame(w)[4]
+            for w in state["sysex_out"]
+            if ctrl.parse_frame(w)[0] == ctrl.MSG_STRUCTURE_DIRTY
+        ]
+        self.assertEqual(len(fx_dirty), 1)
+        self.assertIn(b"Fruity Delay 3", fx_dirty[0])
+
+        fx_ops = (
+            bytes((2,))
+            + ctrl.encode_op((ctrl.TAG_MIXER_SLOT_MUTE, 1, 0, 0), False, True)
+            + ctrl.encode_op((ctrl.TAG_MIXER_SLOT_MIX, 1, 0, 0), 0.42, True)
+        )
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, fx_ops, 2, 1, ctrl.FLAG_NEEDS_ACK)))
+        self.assertFalse(state["fx_slot_mute"][(1, 0)])
+        self.assertAlmostEqual(state["fx_slot_mix"][(1, 0)], 0.42, places=5)
+
+        # 4. Hint message & Save trigger & OnProjectLoad(PL_LoadOk) emit expected actions.
+        hint_raw = b"Alex added Zenology"
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_HINT_MESSAGE, bytes((len(hint_raw),)) + hint_raw, 3, 1, 0)))
+        self.assertEqual(state["hints"][-1], "Alex added Zenology")
+
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_TRIGGER_SAVE, b"\x00", 4, 1, ctrl.FLAG_NEEDS_ACK)))
+        self.assertIn(("transport", sys.modules["midi"].FPT_Save, 1), state["menu_events"])
+
+        state["sysex_out"].clear()
+        ctrl.OnProjectLoad(sys.modules["midi"].PL_LoadOk)
+        loaded_frames = [
+            ctrl.parse_frame(w)[4]
+            for w in state["sysex_out"]
+            if ctrl.parse_frame(w)[0] == ctrl.MSG_PROJECT_LOADED
+        ]
+        self.assertEqual(len(loaded_frames), 1)
+        ok_byte, ch_cnt, fx_cnt, _h = struct.unpack_from("<BHHQ", loaded_frames[0], 0)
+        self.assertEqual((ok_byte, ch_cnt, fx_cnt), (1, 3, 1))
 
 
 if __name__ == "__main__":

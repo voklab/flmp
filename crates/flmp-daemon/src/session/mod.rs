@@ -1,0 +1,623 @@
+//! Unified async session runtime shared between the `egui` desktop UI and CLI.
+//!
+//! Wires together:
+//! - Live FL Studio MIDI SysEx bridge (`flmp-midi`)
+//! - P2P QUIC session host / client (`flmp-net`)
+//! - FastCDC + BLAKE3 CAS & zstd `.flp` checkpoint quarantine (`flmp-assets`)
+//! - Tier-2 Piano Roll note sync with pending-pattern safety guard
+
+use crate::prefs::{CachedSession, SessionOnlineState, UserPrefs, ensure_private_dir, now_unix_s};
+use crate::updater::{
+    PullOutcome, RollbackMeta, UpdateState, check_for_updates, current_local_short_sha,
+    load_rollback_info, pull_rebuild_and_restart, rollback_to_previous_version, trigger_relaunch,
+};
+use flmp_assets::{
+    AssetManifest, CasStore, CheckpointDelta, CheckpointStore, ChunkRef, FlpInspection,
+    PreflightReport, QuarantinedCheckpoint, diff_flp_inspections, hex_short, inspect_flp_file,
+    preflight_check_with_extra_dir, resolve_local_sample_paths, scan_installed_plugins,
+};
+use flmp_midi::bridge::{BridgeEvent, BridgeHandle, spawn_live_midi_bridge, spawn_mock_bridge};
+use flmp_midi::loopback::{ensure_loopback, loopback_status};
+use flmp_midi::notes::run_note_sync_with_sender;
+use flmp_midi::setup::{
+    are_scripts_installed, are_scripts_up_to_date, default_fl_settings_dir,
+    default_fl_user_data_dir, detect_fl_studio_path, detect_installed_fl_version,
+    find_fl_starter_template, fl_display_name, focus_fl_studio, install_and_provision,
+    is_fl_studio_running, is_mouse_button_down, launch_fl_studio, normalize_fl_install_path,
+    piano_roll_scripts_dir, reveal_in_file_manager, validate_midi_port_name,
+};
+use flmp_net::{
+    ClientCommand, ClientConfig, ClientEvent, HostCommand, HostConfig, HostEvent, InviteTicket,
+    NetMode, SessionClient, SessionHost, probe_tickets_online,
+};
+use flmp_protocol::{
+    AssetOffer, BundledSampleRef, LiveOp, NoteBatch, NoteItem, OpJournal, OpValue, PeerId,
+    PeerInfo, PresenceState, Role, TargetId, TopologySummary, is_fl_version_supported,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::mpsc;
+
+mod actions;
+mod events;
+mod helpers;
+mod runtime;
+
+use helpers::*;
+use runtime::run_controller_loop;
+
+const MAX_LOG_LINES: usize = 80;
+const MAX_QUARANTINED_CARDS: usize = 8;
+const MAX_TRACKED_ASSETS: usize = 64;
+const MAX_PENDING_NOTE_PATTERNS: usize = 256;
+
+const MAX_RECONNECT_ATTEMPTS: u8 = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionMode {
+    Idle,
+    Hosting { session_name: String },
+    Joined { session_name: String },
+    Reconnecting { session_name: String, attempt: u8 },
+}
+
+/// Explicit project synchronization lifecycle replacing loose boolean flags so illegal
+/// states (e.g. applying old-generation channel ops during a `.flp` reload) cannot occur.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SyncPhase {
+    #[default]
+    Live,
+    AwaitingProjectLoad,
+    LoadingCheckpoint {
+        expected_generation: u64,
+        expected_hash: [u8; 32],
+    },
+    OutOfStep {
+        reason: String,
+    },
+}
+
+impl SyncPhase {
+    pub fn is_live(&self) -> bool {
+        matches!(self, SyncPhase::Live)
+    }
+
+    /// True if live ops on `target` may safely flow in this phase.
+    /// When `OutOfStep`, structural-index targets (Channel Rack, Steps, Plugin Params, Mixer FX)
+    /// are fenced so mismatched rows (e.g. Zenology vs FL Keys on Row #2) can never overwrite each other!
+    pub fn allows_live_target(&self, target: TargetId) -> bool {
+        match self {
+            SyncPhase::Live => true,
+            SyncPhase::AwaitingProjectLoad | SyncPhase::LoadingCheckpoint { .. } => false,
+            SyncPhase::OutOfStep { .. } => matches!(
+                target,
+                TargetId::Tempo
+                    | TargetId::MainVolume
+                    | TargetId::MainShuffle
+                    | TargetId::MainPitch
+                    | TargetId::MixerVolume { .. }
+                    | TargetId::MixerPan { .. }
+                    | TargetId::MixerStereoSep { .. }
+                    | TargetId::MixerMute { .. }
+                    | TargetId::MixerSolo { .. }
+            ),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ReconnectTarget {
+    ticket: String,
+    user_name: String,
+    color: [u8; 3],
+    net_mode: NetMode,
+    mock_fl: bool,
+    session_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PeerUiEntry {
+    pub info: PeerInfo,
+    pub presence: Option<PresenceState>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CheckpointHistoryEntry {
+    pub rev: u64,
+    pub author_name: String,
+    pub summary: String,
+    pub is_fork: bool,
+    pub diff_summary: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingCheckpointUi {
+    pub author_id: PeerId,
+    pub author_name: String,
+    pub quarantined: QuarantinedCheckpoint,
+    pub preflight: PreflightReport,
+    pub plugins: Vec<String>,
+    pub inspection_ok: bool,
+    pub is_fork: bool,
+    pub diff_summary: Option<String>,
+    pub bundled_samples: Vec<BundledSampleRef>,
+    pub samples_ready: usize,
+}
+
+impl PendingCheckpointUi {
+    pub fn all_bundled_samples_ready(&self) -> bool {
+        self.samples_ready >= self.bundled_samples.len()
+    }
+}
+
+struct JoinWorkerOutcome {
+    gen_id: u64,
+    parsed: InviteTicket,
+    clean_ticket: String,
+    journal_path: PathBuf,
+    result: Result<SessionClient, flmp_net::NetError>,
+}
+
+enum NoteWorkerOutcome {
+    ReadLocal {
+        session_gen: u64,
+        pattern: u16,
+        channel: u16,
+        manual: bool,
+        result: Result<Option<NoteBatch>, String>,
+    },
+    AppliedPending {
+        session_gen: u64,
+        manual: bool,
+        applied: Vec<((u16, u16), Vec<NoteItem>)>,
+        poisoned: Vec<(u16, u16)>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct AssetUiEntry {
+    pub file_name: String,
+    pub file_hash: [u8; 32],
+    pub chunks_ready: usize,
+    pub chunks_total: usize,
+    pub materialized_path: Option<PathBuf>,
+}
+
+/// Read-only snapshot rendered by `egui` with zero background polling cost.
+#[derive(Debug, Clone)]
+pub struct SessionView {
+    pub mode: SessionMode,
+    pub transport_available: bool,
+    pub loopback_ready: bool,
+    pub fl_running: bool,
+    pub fl_connected: bool,
+    pub fl_version: Option<String>,
+    pub fl_channels: u16,
+    pub fl_mixer_tracks: u16,
+    pub my_peer_id: Option<PeerId>,
+    pub my_role: Option<Role>,
+    pub editor_ticket: Option<String>,
+    pub readonly_ticket: Option<String>,
+    pub peers: Vec<PeerUiEntry>,
+    pub baton_holder: Option<PeerId>,
+    pub rev: u64,
+    pub root_hash_short: String,
+    pub current_pattern: u16,
+    pub current_channel: u16,
+    pub pending_notes: BTreeMap<(u16, u16), NoteBatch>,
+    pub quarantined_checkpoints: Vec<PendingCheckpointUi>,
+    pub assets: Vec<AssetUiEntry>,
+    pub last_journal_path: Option<PathBuf>,
+    pub prefs: UserPrefs,
+    pub active_project_path: Option<PathBuf>,
+    pub active_session_id: Option<String>,
+    pub awaiting_project_load: bool,
+    pub sync_phase: SyncPhase,
+    pub local_structure_dirty: Option<String>,
+    pub peer_structure_activity: Option<(String, String)>,
+    pub active_missing_plugins: Vec<String>,
+    pub share_solo: bool,
+    pub channel_names: HashMap<u16, String>,
+    pub mixer_names: HashMap<u16, String>,
+    pub pattern_names: HashMap<u16, String>,
+    pub checkpoint_history: Vec<CheckpointHistoryEntry>,
+    pub session_online: HashMap<String, SessionOnlineState>,
+    pub probing_sessions: bool,
+    pub update_state: UpdateState,
+    pub rollback_info: Option<RollbackMeta>,
+    pub local_short_sha: Option<String>,
+    pub status_banner: Option<String>,
+    pub error_banner: Option<String>,
+    pub logs: VecDeque<String>,
+}
+
+impl Default for SessionView {
+    fn default() -> Self {
+        Self {
+            mode: SessionMode::Idle,
+            transport_available: false,
+            loopback_ready: false,
+            fl_running: false,
+            fl_connected: false,
+            fl_version: None,
+            fl_channels: 0,
+            fl_mixer_tracks: 0,
+            my_peer_id: None,
+            my_role: None,
+            editor_ticket: None,
+            readonly_ticket: None,
+            peers: Vec::new(),
+            baton_holder: None,
+            rev: 0,
+            root_hash_short: "000000000000".into(),
+            current_pattern: 1,
+            current_channel: 0,
+            pending_notes: BTreeMap::new(),
+            quarantined_checkpoints: Vec::new(),
+            assets: Vec::new(),
+            last_journal_path: None,
+            prefs: UserPrefs::default(),
+            active_project_path: None,
+            active_session_id: None,
+            awaiting_project_load: false,
+            sync_phase: SyncPhase::Live,
+            local_structure_dirty: None,
+            peer_structure_activity: None,
+            active_missing_plugins: Vec::new(),
+            share_solo: false,
+            channel_names: HashMap::new(),
+            mixer_names: HashMap::new(),
+            pattern_names: HashMap::new(),
+            checkpoint_history: Vec::new(),
+            session_online: HashMap::new(),
+            probing_sessions: false,
+            update_state: UpdateState::default(),
+            rollback_info: None,
+            local_short_sha: None,
+            status_banner: None,
+            error_banner: None,
+            logs: VecDeque::with_capacity(MAX_LOG_LINES),
+        }
+    }
+}
+
+impl SessionView {
+    pub fn push_log(&mut self, msg: impl Into<String>) {
+        if self.logs.len() >= MAX_LOG_LINES {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(msg.into());
+    }
+
+    pub fn peer_name(&self, id: PeerId) -> String {
+        self.peers
+            .iter()
+            .find(|p| p.info.id == id)
+            .map(|p| p.info.name.clone())
+            .unwrap_or_else(|| id.short())
+    }
+
+    pub fn can_edit(&self) -> bool {
+        self.my_role.is_some_and(Role::can_edit)
+    }
+}
+
+pub enum UiAction {
+    RefreshStatus,
+    RunSetup,
+    UpdateProfile {
+        user_name: String,
+        color_idx: usize,
+        internet_mode: bool,
+    },
+    ScanFlStudio,
+    SetFlStudioPath(PathBuf),
+    LaunchFlStudio {
+        open_project: bool,
+    },
+    SelectProject(Option<PathBuf>),
+    ProbePreviousSessions,
+    RemovePreviousSession(String),
+    RevealSamplesFolder,
+    CheckForUpdates,
+    RunAutoUpdate,
+    RollbackUpdate,
+    StartHost {
+        session_name: String,
+        user_name: String,
+        color: [u8; 3],
+        net_mode: NetMode,
+        mock_fl: bool,
+        project_path: Option<PathBuf>,
+        resume_session: Option<Box<CachedSession>>,
+    },
+    JoinSession {
+        ticket: String,
+        user_name: String,
+        color: [u8; 3],
+        net_mode: NetMode,
+        mock_fl: bool,
+    },
+    Disconnect,
+    ArmLiveSyncOnCurrentProject,
+    SyncStructureNow,
+    SetShareSolo(bool),
+    AcquireBaton,
+    ReleaseBaton,
+    UndoMyEdit,
+    CommitCheckpoint {
+        flp_path: PathBuf,
+        summary: String,
+    },
+    ApproveCheckpoint {
+        author_id: PeerId,
+        checkpoint_rev: u64,
+        expected_hash: [u8; 32],
+        dest_path: Option<PathBuf>,
+        open_in_fl: bool,
+    },
+    DismissCheckpoint {
+        author_id: PeerId,
+        checkpoint_rev: u64,
+        expected_hash: [u8; 32],
+    },
+    ClearErrorBanner,
+    ClearStatusBanner,
+    PushActiveNotes,
+    RetryPendingNotes,
+    ShareStem {
+        file_path: PathBuf,
+        target_plugin: Option<String>,
+    },
+    UninstallApp,
+}
+
+pub fn flmp_data_root() -> PathBuf {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".local").join("share"))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("flmp")
+}
+
+pub fn samples_output_dir() -> PathBuf {
+    default_fl_user_data_dir()
+        .map(|d| d.join("Projects").join("FLMP_Samples"))
+        .unwrap_or_else(|_| flmp_data_root().join("FLMP_Samples"))
+}
+
+/// Dedicated session project folder (`Documents/Image-Line/FL Studio/Projects/FLMP_Sessions/<name>`)
+/// so fresh sessions and joined guests are always disk-anchored and bundled `.wav` samples sit
+/// directly beside the `.flp` for zero-popup cross-OS resolution.
+pub fn session_project_folder(session_name: &str) -> PathBuf {
+    let safe: String = session_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(48)
+        .collect();
+    let folder = if safe.is_empty() {
+        "FLMP_Beat".to_string()
+    } else {
+        safe
+    };
+    default_fl_user_data_dir()
+        .map(|d| d.join("Projects").join("FLMP_Sessions").join(&folder))
+        .unwrap_or_else(|_| flmp_data_root().join("FLMP_Sessions").join(&folder))
+}
+
+/// Auto-create a real starter `.flp` inside `FLMP_Sessions/<session_name>/` from FL Studio's own
+/// official template (`Basic with limiter.flp` or `Empty.flp`) when a Host starts a fresh beat.
+fn create_disk_anchored_starter_flp(
+    session_name: &str,
+    fl_install_path: Option<&Path>,
+) -> Option<PathBuf> {
+    let template = find_fl_starter_template(fl_install_path)?;
+    let dir = session_project_folder(session_name);
+    std::fs::create_dir_all(&dir).ok()?;
+    let stem = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Session");
+    let mut dest = dir.join(format!("{stem}.flp"));
+    if dest.exists() {
+        dest = dir.join(format!("{stem}_{}.flp", now_unix_s()));
+    }
+    std::fs::copy(&template, &dest).ok()?;
+    Some(dest)
+}
+
+pub fn default_journal_path(role_tag: &str) -> PathBuf {
+    flmp_data_root()
+        .join("journals")
+        .join(format!("{role_tag}.flmj"))
+}
+
+pub fn session_journal_path(role_tag: &str, session_key: &str) -> PathBuf {
+    let clean: String = session_key
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(24)
+        .collect();
+    let suffix = if clean.is_empty() {
+        format!("{}", now_unix_s())
+    } else {
+        clean
+    };
+    flmp_data_root()
+        .join("journals")
+        .join(format!("{role_tag}_{suffix}.flmj"))
+}
+
+pub fn latest_recovery_journal() -> Option<PathBuf> {
+    let dir = flmp_data_root().join("journals");
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = entry.path();
+        if p.extension().is_some_and(|e| e == "flmj")
+            && let Ok(meta) = entry.metadata()
+            && meta.len() > 5
+        {
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+                best = Some((mtime, p));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+enum ActiveNet {
+    None,
+    Host(SessionHost),
+    Client(SessionClient),
+}
+
+enum NetEvent {
+    Host(HostEvent),
+    Client(ClientEvent),
+}
+
+/// Background controller owning Tokio tasks for networking, MIDI bridge, CAS, and checkpoints.
+pub struct SessionController {
+    pub view: Arc<Mutex<SessionView>>,
+    pub action_tx: mpsc::UnboundedSender<UiAction>,
+}
+
+impl SessionController {
+    pub fn start(
+        rt: &tokio::runtime::Handle,
+        daemon_port: String,
+        fl_port: String,
+        repaint_cb: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let root = flmp_data_root();
+        let initial_prefs = UserPrefs::load_fast(&root);
+        let init_view = SessionView {
+            active_project_path: initial_prefs.selected_project.clone(),
+            rollback_info: load_rollback_info(&root),
+            prefs: initial_prefs,
+            ..Default::default()
+        };
+        let view = Arc::new(Mutex::new(init_view));
+        let (action_tx, action_rx) = mpsc::unbounded_channel();
+
+        let view_clone = view.clone();
+        let tx_clone = action_tx.clone();
+        rt.spawn(run_controller_loop(
+            view_clone,
+            action_rx,
+            tx_clone,
+            daemon_port,
+            fl_port,
+            repaint_cb,
+        ));
+        let _ = action_tx.send(UiAction::RefreshStatus);
+        Self { view, action_tx }
+    }
+
+    pub fn send(&self, action: UiAction) {
+        let _ = self.action_tx.send(action);
+    }
+}
+
+pub fn restore_backed_up_fl_scripts(fl_port: &str, ctrl_src: Option<&str>, pr_src: Option<&str>) {
+    let Ok(settings_dir) = default_fl_settings_dir() else {
+        return;
+    };
+    if let Some(ctrl) = ctrl_src
+        && let Ok(safe_port) = validate_midi_port_name(fl_port)
+    {
+        let hw_dir = settings_dir
+            .join("Hardware")
+            .join(flmp_midi::SCRIPT_FOLDER_NAME);
+        if std::fs::create_dir_all(&hw_dir).is_ok() {
+            let rendered = ctrl.replace(
+                "# supportedDevices=FLMP Link",
+                &format!("# supportedDevices={safe_port}"),
+            );
+            let _ = std::fs::write(hw_dir.join("device_FLMP.py"), rendered);
+        }
+    }
+    if let Some(pr) = pr_src {
+        let pr_dir = piano_roll_scripts_dir(&settings_dir);
+        if std::fs::create_dir_all(&pr_dir).is_ok() {
+            let _ = std::fs::write(pr_dir.join("(FLMP notes).pyscript"), pr);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_phase_fences_channel_and_plugin_ops_when_out_of_step_or_loading() {
+        let live = SyncPhase::Live;
+        let out_of_step = SyncPhase::OutOfStep {
+            reason: "Added FL Keys".into(),
+        };
+        let loading = SyncPhase::LoadingCheckpoint {
+            expected_generation: 2,
+            expected_hash: [0xAA; 32],
+        };
+
+        let row2_name = TargetId::ChannelName { channel: 2 };
+        let row2_plugin = TargetId::PluginParam {
+            index: 2,
+            slot: -1,
+            param: 5,
+        };
+        let fx_mix = TargetId::MixerSlotMix { track: 1, slot: 0 };
+        let tempo = TargetId::Tempo;
+
+        assert!(live.allows_live_target(row2_name));
+        assert!(live.allows_live_target(row2_plugin));
+        assert!(live.allows_live_target(fx_mix));
+
+        // OutOfStep MUST block Channel Rack, Plugin, and Mixer FX slot writes (kills Row #2 overwrite!).
+        assert!(!out_of_step.allows_live_target(row2_name));
+        assert!(!out_of_step.allows_live_target(row2_plugin));
+        assert!(!out_of_step.allows_live_target(fx_mix));
+        assert!(out_of_step.allows_live_target(tempo));
+
+        // LoadingCheckpoint MUST suspend ALL live ops until FL Studio confirms PL_LoadOk.
+        assert!(!loading.allows_live_target(row2_name));
+        assert!(!loading.allows_live_target(tempo));
+    }
+
+    #[test]
+    fn join_error_diagnostics_surface_actionable_causes() {
+        let lan = format_join_error(&flmp_net::NetError::Connect(
+            "LAN connection timed out".into(),
+        ));
+        assert!(
+            lan.contains("Local Network") && lan.contains("Windows Firewall"),
+            "LAN timeout must mention firewall / Local Network permissions, got: {lan}"
+        );
+
+        let internet = format_join_error(&flmp_net::NetError::Connect(
+            "invite requires Internet mode".into(),
+        ));
+        assert!(internet.contains("Internet"));
+
+        let rejected = format_join_error(&flmp_net::NetError::Rejected(
+            "FLMP version mismatch".into(),
+        ));
+        assert!(rejected.contains("FLMP version mismatch"));
+    }
+}

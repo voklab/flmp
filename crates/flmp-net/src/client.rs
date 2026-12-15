@@ -6,8 +6,9 @@ use crate::framing::{
 };
 use crate::{InviteTicket, NetError, NetMode, bind_endpoint};
 use flmp_protocol::{
-    AssetOffer, BulkStreamMsg, ClientMsg, DatagramMsg, HostMsg, LiveOp, NoteBatch, OpJournal,
-    OpValue, PROTOCOL_VERSION, PeerId, PeerInfo, PresenceState, StateMirror, TargetId,
+    AssetOffer, BulkStreamMsg, BundledSampleRef, ClientMsg, DatagramMsg, HostMsg, LiveOp,
+    NoteBatch, OpJournal, OpValue, PROTOCOL_VERSION, PeerId, PeerInfo, PresenceState, StateMirror,
+    StructureNotice, TargetId, TopologySummary,
 };
 use iroh::Endpoint;
 use std::path::PathBuf;
@@ -17,8 +18,14 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use tracing::{debug, info, warn};
 
 const JOURNAL_FLUSH_INTERVAL: Duration = Duration::from_secs(10);
-const CONNECT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
+const INITIAL_CONNECT_ATTEMPTS: usize = 2;
+const INITIAL_RETRY_BACKOFF: Duration = Duration::from_millis(650);
 const MAX_CONCURRENT_BULK_STREAMS: usize = 4;
+const CLIENT_NET_IN_QUEUE_CAP: usize = 1024;
+const CLIENT_DG_IN_QUEUE_CAP: usize = 256;
+const CLIENT_BULK_IN_QUEUE_CAP: usize = 64;
+const CLIENT_OUT_QUEUE_CAP: usize = 512;
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -44,6 +51,12 @@ pub enum ClientCommand {
     RequestUndo,
     AcquireBaton,
     ReleaseBaton,
+    ReportStructureChanged {
+        topology: TopologySummary,
+        summary: String,
+    },
+    UpdateTopology(TopologySummary),
+    ConfirmLocalGeneration(u64),
     CommitCheckpoint {
         checkpoint_rev: u64,
         base_hash: Option<[u8; 32]>,
@@ -53,6 +66,7 @@ pub enum ClientCommand {
         uncompressed_size: u64,
         summary: String,
         required_plugins: Vec<String>,
+        bundled_samples: Vec<BundledSampleRef>,
         payload: Vec<u8>,
     },
     ProposeNotes(NoteBatch),
@@ -83,6 +97,12 @@ pub enum ClientEvent {
     },
     RemotePresence(PresenceState),
     BatonChanged(Option<PeerId>),
+    StructureActivity(StructureNotice),
+    GenerationChanged {
+        project_generation: u64,
+        head_checkpoint_hash: Option<[u8; 32]>,
+        topology: Option<TopologySummary>,
+    },
     NotesCommitted {
         rev: u64,
         actor: PeerId,
@@ -99,6 +119,7 @@ pub enum ClientEvent {
         uncompressed_size: u64,
         summary: String,
         required_plugins: Vec<String>,
+        bundled_samples: Vec<BundledSampleRef>,
         payload: Vec<u8>,
     },
     AssetAvailable {
@@ -133,6 +154,8 @@ pub struct SessionClient {
     pub initial_ops: Vec<LiveOp>,
     pub initial_notes: Vec<NoteBatch>,
     pub initial_head_checkpoint_hash: Option<[u8; 32]>,
+    pub initial_project_generation: u64,
+    pub initial_topology: Option<TopologySummary>,
     pub cmd_tx: mpsc::UnboundedSender<ClientCommand>,
     pub evt_rx: mpsc::UnboundedReceiver<ClientEvent>,
     actor_handle: tokio::task::JoinHandle<()>,
@@ -141,6 +164,21 @@ pub struct SessionClient {
 
 impl SessionClient {
     pub async fn connect(ticket: &InviteTicket, config: ClientConfig) -> Result<Self, NetError> {
+        Self::connect_with_progress(ticket, config, None).await
+    }
+
+    pub async fn connect_with_progress(
+        ticket: &InviteTicket,
+        config: ClientConfig,
+        progress_tx: Option<mpsc::UnboundedSender<String>>,
+    ) -> Result<Self, NetError> {
+        let notify = |msg: String| {
+            if let Some(tx) = &progress_tx {
+                let _ = tx.send(msg);
+            }
+        };
+
+        let is_local_only = matches!(config.net_mode, NetMode::LocalOnly);
         let target_addr = match &config.net_mode {
             NetMode::LocalOnly => {
                 let local = ticket.local_only_addr();
@@ -154,55 +192,113 @@ impl SessionClient {
             NetMode::CustomRelay(_) | NetMode::PublicRelay => ticket.host_addr.clone(),
         };
         let expected_host_id = target_addr.id;
+
+        if !is_local_only {
+            notify(format!(
+                "Warming up encrypted relay for \"{}\"...",
+                ticket.session_name
+            ));
+        }
         let endpoint = bind_endpoint(&config.net_mode, None, false).await?;
 
-        let handshake_res: Result<_, NetError> =
-            tokio::time::timeout(CONNECT_HANDSHAKE_TIMEOUT, async {
-                let conn = endpoint
-                    .connect(target_addr, flmp_protocol::ALPN)
-                    .await
-                    .map_err(|e| NetError::Connect(e.to_string()))?;
+        let mut last_err: Option<NetError> = None;
+        let mut established = None;
 
-                // Defense-in-depth MITM invariant: verify Ed25519 remote identity matches ticket
-                // before transmitting `session_secret`.
-                if conn.remote_id() != expected_host_id {
-                    conn.close(1u32.into(), b"host identity mismatch");
-                    return Err(NetError::Connect(
-                        "cryptographic host EndpointId mismatch".into(),
-                    ));
-                }
-
-                let (mut send, mut recv) = conn
-                    .open_bi()
-                    .await
-                    .map_err(|e| NetError::Connect(e.to_string()))?;
-                let _ = send.set_priority(100);
-
-                write_frame(
-                    &mut send,
-                    &ClientMsg::Hello {
-                        protocol_version: PROTOCOL_VERSION,
-                        fl_version: config.fl_version,
-                        session_secret: ticket.session_secret,
-                        name: config.name,
-                        color: config.color,
-                        requested_role: ticket.role,
-                    },
-                )
-                .await?;
-
-                let welcome = read_frame::<HostMsg>(&mut recv).await?;
-                Ok((conn, send, recv, welcome))
-            })
-            .await
-            .map_err(|_| NetError::Connect("connection timed out".into()))?;
-
-        let (conn, send, recv, welcome) = match handshake_res {
-            Ok(ok) => ok,
-            Err(err) => {
-                endpoint.close().await;
-                return Err(err);
+        for attempt in 1..=INITIAL_CONNECT_ATTEMPTS {
+            if attempt == 1 {
+                notify(format!(
+                    "Connecting to \"{}\" ({})...",
+                    ticket.session_name,
+                    if is_local_only {
+                        "local network"
+                    } else {
+                        "direct / relay"
+                    }
+                ));
+            } else {
+                notify(format!(
+                    "Retrying \"{}\" (attempt {attempt}/{INITIAL_CONNECT_ATTEMPTS})...",
+                    ticket.session_name
+                ));
+                tokio::time::sleep(INITIAL_RETRY_BACKOFF).await;
             }
+
+            let target_try = target_addr.clone();
+            let fl_ver = config.fl_version.clone();
+            let name = config.name.clone();
+            let color = config.color;
+            let secret = ticket.session_secret;
+            let role = ticket.role;
+
+            let attempt_res: Result<_, NetError> =
+                tokio::time::timeout(CONNECT_HANDSHAKE_TIMEOUT, async {
+                    let conn = endpoint
+                        .connect(target_try, flmp_protocol::ALPN)
+                        .await
+                        .map_err(|e| NetError::Connect(format!("dial failed: {e}")))?;
+
+                    // Defense-in-depth MITM invariant: verify Ed25519 remote identity matches ticket
+                    // before transmitting `session_secret`.
+                    if conn.remote_id() != expected_host_id {
+                        conn.close(1u32.into(), b"host identity mismatch");
+                        return Err(NetError::Connect(
+                            "cryptographic host EndpointId mismatch".into(),
+                        ));
+                    }
+
+                    let (mut send, mut recv) = conn
+                        .open_bi()
+                        .await
+                        .map_err(|e| NetError::Connect(format!("stream open failed: {e}")))?;
+                    let _ = send.set_priority(100);
+
+                    write_frame(
+                        &mut send,
+                        &ClientMsg::Hello {
+                            protocol_version: PROTOCOL_VERSION,
+                            fl_version: fl_ver,
+                            session_secret: secret,
+                            name,
+                            color,
+                            requested_role: role,
+                        },
+                    )
+                    .await?;
+
+                    let welcome = read_frame::<HostMsg>(&mut recv).await?;
+                    Ok((conn, send, recv, welcome))
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    let stage = if is_local_only {
+                        "LAN connection timed out"
+                    } else {
+                        "connection timed out (direct & relay)"
+                    };
+                    Err(NetError::Connect(stage.into()))
+                });
+
+            match attempt_res {
+                Ok(ok) => {
+                    established = Some(ok);
+                    break;
+                }
+                Err(err) => {
+                    let fatal = matches!(err, NetError::Rejected(_) | NetError::Codec(_))
+                        || matches!(&err, NetError::Connect(m) if m.contains("EndpointId mismatch"));
+                    last_err = Some(err);
+                    if fatal {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let Some((conn, send, recv, welcome)) = established else {
+            endpoint.close().await;
+            return Err(
+                last_err.unwrap_or_else(|| NetError::Connect("connection timed out".into()))
+            );
         };
 
         let (session_name, peer_info, snapshot) = match welcome {
@@ -229,6 +325,8 @@ impl SessionClient {
         let initial_baton = snapshot.baton_holder;
         let initial_notes = snapshot.notes.clone();
         let initial_head_checkpoint_hash = snapshot.head_checkpoint_hash;
+        let initial_project_generation = snapshot.project_generation;
+        let initial_topology = snapshot.topology;
         let initial_ops: Vec<LiveOp> = mirror
             .entries()
             .into_iter()
@@ -249,10 +347,10 @@ impl SessionClient {
 
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<ClientCommand>();
         let (evt_tx, evt_rx) = mpsc::unbounded_channel::<ClientEvent>();
-        let (net_in_tx, mut net_in_rx) = mpsc::unbounded_channel::<HostMsg>();
-        let (dg_in_tx, mut dg_in_rx) = mpsc::unbounded_channel::<DatagramMsg>();
-        let (bulk_in_tx, mut bulk_in_rx) = mpsc::unbounded_channel::<BulkStreamMsg>();
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ClientMsg>();
+        let (net_in_tx, mut net_in_rx) = mpsc::channel::<HostMsg>(CLIENT_NET_IN_QUEUE_CAP);
+        let (dg_in_tx, mut dg_in_rx) = mpsc::channel::<DatagramMsg>(CLIENT_DG_IN_QUEUE_CAP);
+        let (bulk_in_tx, mut bulk_in_rx) = mpsc::channel::<BulkStreamMsg>(CLIENT_BULK_IN_QUEUE_CAP);
+        let (out_tx, mut out_rx) = mpsc::channel::<ClientMsg>(CLIENT_OUT_QUEUE_CAP);
 
         // High-priority stream writer task.
         let mut send = send;
@@ -265,24 +363,25 @@ impl SessionClient {
             let _ = send.finish();
         });
 
-        // High-priority stream reader task.
+        // High-priority stream reader task (awaits bounded channel for QUIC flow-control backpressure).
         let mut recv = recv;
         let reader = tokio::spawn(async move {
             while let Ok(msg) = read_frame::<HostMsg>(&mut recv).await {
-                if net_in_tx.send(msg).is_err() {
+                if net_in_tx.send(msg).await.is_err() {
                     break;
                 }
             }
         });
 
-        // Datagram reader task.
+        // Datagram reader task (ephemeral; drops cleanly under backpressure).
         let dg_conn = conn.clone();
         let dg_reader = tokio::spawn(async move {
             while let Ok(bytes) = dg_conn.read_datagram().await {
-                if let Ok(msg) = decode_datagram_msg::<DatagramMsg>(&bytes)
-                    && dg_in_tx.send(msg).is_err()
-                {
-                    break;
+                if let Ok(msg) = decode_datagram_msg::<DatagramMsg>(&bytes) {
+                    match dg_in_tx.try_send(msg) {
+                        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => break,
+                    }
                 }
             }
         });
@@ -299,7 +398,7 @@ impl SessionClient {
                 tokio::spawn(async move {
                     let _permit = permit;
                     if let Ok(msg) = read_bulk_uni::<BulkStreamMsg>(uni_recv).await {
-                        let _ = tx.send(msg);
+                        let _ = tx.send(msg).await;
                     }
                 });
             }
@@ -312,6 +411,7 @@ impl SessionClient {
         let mut journal = config.journal_path.map(OpJournal::open);
         let actor_handle = tokio::spawn(async move {
             let mut client_seq: u32 = 0;
+            let mut local_generation: u64 = initial_project_generation;
             let mut journal_tick = tokio::time::interval(JOURNAL_FLUSH_INTERVAL);
             let mut mismatch_streak: u8 = 0;
             let mut last_preview_seq: std::collections::HashMap<(PeerId, TargetId), u32> =
@@ -341,7 +441,11 @@ impl SessionClient {
                                     continue;
                                 }
                                 client_seq = client_seq.wrapping_add(1);
-                                let _ = out_tx.send(ClientMsg::ProposeOps { client_seq, ops });
+                                let _ = out_tx.try_send(ClientMsg::ProposeOps {
+                                    client_seq,
+                                    project_generation: local_generation,
+                                    ops,
+                                });
                             }
                             ClientCommand::SendPreview { seq, op } => {
                                 if my_role.can_edit() {
@@ -376,16 +480,32 @@ impl SessionClient {
                             }
                             ClientCommand::RequestUndo => {
                                 if my_role.can_edit() {
-                                    let _ = out_tx.send(ClientMsg::RequestUndo);
+                                    let _ = out_tx.try_send(ClientMsg::RequestUndo);
                                 }
                             }
                             ClientCommand::AcquireBaton => {
                                 if my_role.can_edit() {
-                                    let _ = out_tx.send(ClientMsg::AcquireBaton);
+                                    let _ = out_tx.try_send(ClientMsg::AcquireBaton);
                                 }
                             }
                             ClientCommand::ReleaseBaton => {
-                                let _ = out_tx.send(ClientMsg::ReleaseBaton);
+                                let _ = out_tx.try_send(ClientMsg::ReleaseBaton);
+                            }
+                            ClientCommand::ReportStructureChanged { topology, summary } => {
+                                if my_role.can_edit() {
+                                    let _ = out_tx.try_send(ClientMsg::StructureChanged {
+                                        topology,
+                                        summary,
+                                    });
+                                }
+                            }
+                            ClientCommand::UpdateTopology(topology) => {
+                                if my_role.can_edit() {
+                                    let _ = out_tx.try_send(ClientMsg::UpdateTopology(topology));
+                                }
+                            }
+                            ClientCommand::ConfirmLocalGeneration(proj_gen) => {
+                                local_generation = proj_gen;
                             }
                             ClientCommand::CommitCheckpoint {
                                 checkpoint_rev,
@@ -396,6 +516,7 @@ impl SessionClient {
                                 uncompressed_size,
                                 summary,
                                 required_plugins,
+                                bundled_samples,
                                 payload,
                             } => {
                                 if my_role.can_edit() {
@@ -412,6 +533,7 @@ impl SessionClient {
                                         parent_hash,
                                         mirror_rev,
                                         is_fork: false,
+                                        bundled_samples,
                                     };
                                     tokio::spawn(async move {
                                         if let Err(err) = send_bulk_uni(&c, &bulk).await {
@@ -422,16 +544,19 @@ impl SessionClient {
                             }
                             ClientCommand::ProposeNotes(batch) => {
                                 if my_role.can_edit() {
-                                    let _ = out_tx.send(ClientMsg::ProposeNotes { batch });
+                                    let _ = out_tx.try_send(ClientMsg::ProposeNotes {
+                                        project_generation: local_generation,
+                                        batch,
+                                    });
                                 }
                             }
                             ClientCommand::AnnounceAsset(offer) => {
                                 if my_role.can_edit() {
-                                    let _ = out_tx.send(ClientMsg::AnnounceAsset(offer));
+                                    let _ = out_tx.try_send(ClientMsg::AnnounceAsset(offer));
                                 }
                             }
                             ClientCommand::RequestChunk { hash } => {
-                                let _ = out_tx.send(ClientMsg::RequestChunk { hash });
+                                let _ = out_tx.try_send(ClientMsg::RequestChunk { hash });
                             }
                             ClientCommand::SendCasChunk { hash, raw_len, compressed, data } => {
                                 let c = conn.clone();
@@ -448,7 +573,7 @@ impl SessionClient {
                                 });
                             }
                             ClientCommand::RequestSnapshot => {
-                                let _ = out_tx.send(ClientMsg::RequestSnapshot);
+                                let _ = out_tx.try_send(ClientMsg::RequestSnapshot);
                             }
                             ClientCommand::ExportMirror(reply) => {
                                 let _ = reply.send(mirror.clone());
@@ -540,8 +665,32 @@ impl SessionClient {
                             HostMsg::BatonChanged { holder } => {
                                 let _ = evt_tx.send(ClientEvent::BatonChanged(holder));
                             }
+                            HostMsg::StructureActivity(notice) => {
+                                let _ = evt_tx.send(ClientEvent::StructureActivity(notice));
+                            }
+                            HostMsg::GenerationChanged {
+                                project_generation,
+                                head_checkpoint_hash,
+                                topology,
+                            } => {
+                                let _ = evt_tx.send(ClientEvent::GenerationChanged {
+                                    project_generation,
+                                    head_checkpoint_hash,
+                                    topology,
+                                });
+                            }
                             HostMsg::NotesCommitted { rev, actor, batch } => {
-                                let _ = evt_tx.send(ClientEvent::NotesCommitted { rev, actor, batch });
+                                if batch.is_valid() {
+                                    mirror.apply_notes(rev, batch.clone());
+                                    if let Some(j) = &mut journal {
+                                        j.push_notes(rev, actor, batch.clone());
+                                    }
+                                    let _ = evt_tx.send(ClientEvent::NotesCommitted {
+                                        rev,
+                                        actor,
+                                        batch,
+                                    });
+                                }
                             }
                             HostMsg::AssetAvailable { owner, offer } => {
                                 let _ = evt_tx.send(ClientEvent::AssetAvailable { owner, offer });
@@ -568,6 +717,7 @@ impl SessionClient {
                                 parent_hash,
                                 mirror_rev,
                                 is_fork,
+                                bundled_samples,
                             } => {
                                 let _ = evt_tx.send(ClientEvent::CheckpointReceived {
                                     checkpoint_rev,
@@ -580,6 +730,7 @@ impl SessionClient {
                                     uncompressed_size,
                                     summary,
                                     required_plugins,
+                                    bundled_samples,
                                     payload,
                                 });
                             }
@@ -627,7 +778,7 @@ impl SessionClient {
                                     mismatch_streak = mismatch_streak.saturating_add(1);
                                     if mismatch_streak >= 2 {
                                         warn!(rev, "detected state root drift; requesting full snapshot repair");
-                                        let _ = out_tx.send(ClientMsg::RequestSnapshot);
+                                        let _ = out_tx.try_send(ClientMsg::RequestSnapshot);
                                         mismatch_streak = 0;
                                     }
                                 } else {
@@ -638,7 +789,7 @@ impl SessionClient {
                     }
                     _ = journal_tick.tick() => {
                         if let Some(j) = &mut journal
-                            && let Err(err) = j.flush_if_dirty(false) {
+                            && let Err(err) = j.flush_if_dirty(true) {
                                 warn!(%err, "failed to flush client op journal");
                             }
                     }
@@ -659,6 +810,8 @@ impl SessionClient {
             initial_ops,
             initial_notes,
             initial_head_checkpoint_hash,
+            initial_project_generation,
+            initial_topology,
             cmd_tx,
             evt_rx,
             actor_handle,

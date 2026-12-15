@@ -74,23 +74,23 @@ flowchart LR
     EDIT --> T3
 
     subgraph T1["Tier 1: Live Control Sync (Instant)"]
-        T1A["Mixer Faders, Pan, Mute, Solo, Tempo, Step Sequencer"]
-        T1B["device_FLMP.py -> 240 B SysEx Frame"]
+        T1A["Mixer Faders, Pan, Mute, Solo, FX Slot Mix/Bypass, Tempo, Step Sequencer"]
+        T1B["device_FLMP.py -> 240 B SysEx Frame + Generation Fence"]
         T1C["QUIC Control Stream (+100 priority) & Datagrams"]
         T1A --> T1B --> T1C
     end
 
-    subgraph T2["Tier 2: Piano Roll Note Sync (Automatic)"]
+    subgraph T2["Tier 2: Piano Roll Note Sync (Menu Script)"]
         T2A["Melodies, Chords, Velocity, Pan, Slide Notes"]
-        T2B["(FLMP notes).pyscript JSON Roundtrip"]
-        T2C["Focus-Safe Queue (waits if FL unfocused)"]
+        T2B["(FLMP notes).pyscript via Tools -> Scripts Menu"]
+        T2C["Focus-Safe Queue (LWW per pattern + channel)"]
         T2A --> T2B --> T2C
     end
 
-    subgraph T3["Tier 3: Project & Audio Sync (Bulk)"]
-        T3A["Plugins & Playlist Clips (Ctrl+S / Cmd+S)"]
-        T3B["zstd Binary Patch Delta -> Quarantine Card"]
-        T3C["Custom Samples & Stems -> FastCDC + BLAKE3 CAS"]
+    subgraph T3["Tier 3: Project & Audio Sync (1-Click Drop)"]
+        T3A["Plugins, Mixer FX, Samples & Playlist Clips (Sync / Ctrl+S)"]
+        T3B["zstd Binary Patch Delta + Bundled .wav Manifest -> Quarantine"]
+        T3C["Auto-Bundled Samples & Stems -> FastCDC + BLAKE3 CAS"]
         T3A --> T3B
         T3A --> T3C
     end
@@ -129,26 +129,28 @@ sequenceDiagram
     participant G as Guest FLMP
     participant GFL as Guest FL Studio
 
-    H->>H: Start Session (generates Ed25519 Host ID + Producer/Viewer secrets)
+    H->>H: Start Session (Ed25519 Host ID + disk-anchored session .flp)
     H-->>G: User shares flmp1... invite code privately
-    G->>H: QUIC Connect (TLS pins Host EndpointId) + Hello(secret, FL version >= 26.2)
+    G->>H: QUIC Connect (TLS pins Host EndpointId) + Hello(protocol v3, secret, FL >= 26.2)
     H->>H: Derive role strictly from secret (Host / Producer / Listen-Only)
-    H-->>G: Welcome(PeerId, full StateMirror snapshot)
-    G->>GFL: Apply snapshot via SysEx (echo suppression active)
+    H-->>G: Welcome(PeerId, full StateMirror snapshot, project_generation, topology)
+    G->>GFL: Open Beat in FL Studio -> OnProjectLoad(PL_LoadOk) -> SyncPhase::Live
 
     Note over HFL,GFL: Live Collaboration (Tier 1)
-    GFL->>G: User moves Mixer Track 1 fader -> SysEx OpBatch
-    G->>H: ProposeOps(MixerVolume track=1)
-    H->>H: HostEngine assigns monotonic rev + 500 ms control lease
-    H-->>G: Committed(rev)
+    GFL->>G: User moves Mixer Track 1 fader or FX mix -> SysEx OpBatch
+    G->>H: ProposeOps(project_generation, MixerVolume track=1)
+    H->>H: Verify generation + per-peer rate limit + 500 ms control lease
+    H-->>G: Committed(rev, root_hash)
     H->>HFL: ApplyToLocalFl(MixerVolume track=1)
 
     Note over HFL,GFL: Structural Change (Tier 3)
-    HFL->>H: Host presses Ctrl+S / Cmd+S after adding a plugin
-    H->>H: Compute zstd binary delta vs previous base
-    H-->>G: Bulk Stream (-100 priority) CheckpointDelta
-    G->>G: Verify FLhd magic + BLAKE3 hash -> Stage in Quarantine (never auto-executed)
-    G->>GFL: User clicks "Update & Open in FL" (backs up old .flp to FLMP_Backups/)
+    HFL->>H: Host adds plugin / Mixer FX / .wav sample -> OnDirtyChannel(CE_New)
+    H-->>G: Instant StructureActivity notice + auto-claim soft baton + fence live ops
+    HFL->>H: Host clicks "Sync New Sounds" (FPT_Save) or presses Ctrl+S / Cmd+S
+    H->>H: Auto-bundle new local .wav samples into CAS + compute zstd .flp delta
+    H-->>G: Bulk Stream (-100) CAS audio chunks + CheckpointDelta + GenerationChanged
+    G->>G: Verify FLhd + BLAKE3 + hold Load button until bundled .wav chunks materialize next to .flp
+    G->>GFL: User clicks "Load Update in FL" -> LoadingCheckpoint -> OnProjectLoad(PL_LoadOk) -> Live
 ```
 
 ---
@@ -162,16 +164,16 @@ FLMP treats every network peer, invite ticket, `.flp` payload, and audio file as
 flowchart TD
     NET["Untrusted Network Traffic"] --> TLS["iroh Raw-Public-Key TLS (Pinned Host EndpointId)"]
     TLS --> AUTH["Constant-Time Role Secret Check (Producer vs Listen-Only)"]
-    AUTH --> LIMITS["Rate Limits + Bounded Queues + Max Frame/Text Caps"]
+    AUTH --> LIMITS["Per-Peer Rate Limits + Bounded Network Queues + Frame/Text Caps"]
 
-    LIMITS -->|"Live Ops"| ENGINE["HostEngine (Read-Only Guests Blocked)"]
-    LIMITS -->|"Checkpoint .flp"| QUAR["Quarantine Staging"]
+    LIMITS -->|"Live Ops (Gen-Fenced)"| ENGINE["HostEngine (Read-Only Blocked, Stale Gen Rejected)"]
+    LIMITS -->|"Checkpoint .flp"| QUAR["Quarantine Staging (Verified Before Host Promotion)"]
     LIMITS -->|"Audio Asset"| CAS["FastCDC + BLAKE3 CAS Store"]
 
     subgraph FLPCheck["Project File Safety Gate"]
         QUAR --> MAGIC["Verify FLhd Header + 128 MiB zstd Cap + BLAKE3"]
-        MAGIC --> PREFLIGHT["Read-Only Plugin Inspection (Never Probes UNC / SMB Paths)"]
-        PREFLIGHT --> GATE["Explicit User Approval + FL 26.2+ Floor + Backup in FLMP_Backups/"]
+        MAGIC --> PREFLIGHT["Read-Only Plugin Inspection (Never Probes UNC / SMB / Symlinks)"]
+        PREFLIGHT --> GATE["Explicit User Load + FL 26.2+ Floor + Backup in FLMP_Backups/"]
     end
 
     subgraph AudioCheck["Audio File Safety Gate"]
@@ -226,9 +228,18 @@ flowchart LR
 
 ---
 
-## 6. Session State Machine & Crash Recovery
+## 6. Session State Machine, Topology Fencing & Crash Recovery
 
-Every committed edit is buffered and flushed lazily (dirty-only, zero idle disk writes) to a `.flmj` write-ahead log so sessions can resume cleanly after a restart or crash:
+Every committed live op and Piano Roll note batch is buffered and flushed lazily (dirty-only, zero idle disk writes, flushed every 10 s and on clean shutdown with `sync_data()` / `fsync`) to a v2 `.flmj` write-ahead log and included in `StateMirror::root_hash` for 1 Hz drift detection.
+
+To prevent silent cross-plugin overwrites (e.g., two collaborators adding different instruments on Channel Rack row #2 before saving), FLMP tracks an explicit per-session `SyncPhase` (`Live`, `AwaitingProjectLoad`, `LoadingCheckpoint`, `OutOfStep`) alongside a host-assigned `project_generation` and an FNV-1a structural topology fingerprint over global channels and Mixer FX slots. Stale-generation live ops and notes are rejected on the host and fenced locally until both machines reload onto the same `.flp` generation (`OnProjectLoad(PL_LoadOk)`).
+
+### Known Tradeoffs & Platform Limits (Honest Boundaries)
+
+- **FL Studio official API limits (structural edits):** FL Studio's official MIDI Controller API does not expose functions to instantiate/delete generators or Mixer FX, load `.wav` files into Sampler/Playlist, or read a sampler's disk path live. FLMP never uses undocumented/private APIs or binary `.flp` mutation; instead, it detects structural edits via `OnDirtyChannel` / topology fingerprinting, auto-bundles new local `.wav` samples from the saved `.flp`, and delivers verified 1-click `.flp` reloads.
+- **Piano Roll sync tradeoff:** Because FL Studio exposes Piano Roll notes exclusively to `flpianoroll` menu scripts, Tier-2 note sync invokes `(FLMP notes).pyscript` via FL Studio's Tools -> Scripts menu automation (configurable menu offset, waits until FL is focused and idle, switches to the target pattern/channel, and uses last-writer-wins per `(pattern, channel)`).
+- **Rate limits & bounded queues:** All network-facing queues on both Host (`PEER_OUTBOUND_QUEUE_CAP = 512`, `PEER_INBOUND_QUEUE_CAP = 2048`) and Client (`1024` stream / `256` datagram / `64` bulk / `512` outbound) are bounded, and the host enforces per-peer rate limits across snapshots (`1 / 2 s`), live op batches (`60 / s`, `512 ops / s`), Piano Roll notes (`10 / s`), asset offers (`30 / s`), chunk requests (`400 / s`), control messages (`20 / s`), and datagrams (`120 / s`). Local in-process UI/controller channels remain unbounded for responsiveness.
+- **Release signing:** Community GitHub Releases binaries are currently **unsigned** (macOS ad-hoc signed, Windows unsigned) with SHA-256 checksums published on the release page until Apple Developer ID and Windows Authenticode certificates are provisioned.
 
 ```mermaid
 %%{init: {'theme': 'base', 'themeVariables': {'darkMode': true, 'background': '#09090b', 'primaryColor': '#0d2820', 'primaryTextColor': '#ecfdf5', 'primaryBorderColor': '#10b981', 'lineColor': '#34d399', 'textColor': '#f5f5f7', 'edgeLabelBackground': '#111114'}}}%%
@@ -237,8 +248,8 @@ stateDiagram-v2
     Idle --> Hosting: Start Session / Resume
     Idle --> Joined: Join with flmp1... Invite
 
-    Hosting --> Hosting: Order Ops + Flush Dirty .flmj Journal
-    Joined --> Joined: Mirror Ops + Flush Dirty .flmj Journal
+    Hosting --> Hosting: Order Ops & Notes + Flush fsync'd .flmj WAL
+    Joined --> Joined: Mirror Ops & Notes + Flush fsync'd .flmj WAL
 
     Hosting --> Idle: End Session
     Joined --> Idle: Leave / Host Offline
@@ -282,12 +293,12 @@ graph LR
 
 | Crate / Folder | Responsibility |
 | :--- | :--- |
-| **`crates/flmp-protocol`** | I/O-free protocol core: wire types, 7-bit CRC-16 SysEx framing (`<= 240 B`), deterministic `StateMirror` with incremental BLAKE3 hashing, host-ordered `HostEngine` (500 ms control leases, read-only enforcement, per-user undo), `.flmj` WAL journal, FL 26.2+ version floor, and `MockFl`. |
-| **`crates/flmp-assets`** | Write-once BLAKE3 + FastCDC content-addressed store (`16-256 KiB` chunks), zstd `.flp` checkpoints with hash-indexed base caching and `FLMP_Backups/` pre-overwrite backups, quarantine staging, and read-only `.flp` plugin inspection (zero UNC/SMB filesystem probing). |
-| **`crates/flmp-midi`** | Local FL Studio MIDI bridge: Windows 11 25H2+ transient Windows MIDI Services loopbacks (with SHA-256-pinned Microsoft SDK fetch at build time), macOS CoreMIDI virtual ports + `reg.xml` binding, FL Studio auto-discovery, and focus-safe Tier-2 Piano Roll note sync. |
-| **`crates/flmp-net`** | Peer-to-peer QUIC transport over `iroh 1.7`: `PublicRelay` hole-punching or strict `LocalOnly` LAN mode, resumable `HostCredentials`, endpoint probes, `flmp1...` invite tickets with separate Producer and Listen-Only secrets, prioritized streams (`+100` control / `-100` bulk), and datagrams. |
-| **`crates/flmp-daemon`** | Single `flmp` binary embedding both FL Studio Python scripts, procedural `2048px` supersampled icon renderer, GitHub Releases update checker, built-in safe uninstaller, and animated `egui`/`eframe` (`glow`) desktop UI. |
-| **`scripts/`** | Stdlib-only Python 3.12 FL Studio controller (`device_FLMP.py`) and Piano Roll note script (`(FLMP notes).pyscript`). |
+| **`crates/flmp-protocol`** | I/O-free protocol v3 core: wire types, 7-bit CRC-16 SysEx framing (`<= 240 B`), deterministic `StateMirror` with incremental BLAKE3 hashing over ops and Piano Roll notes, host-ordered `HostEngine` (generation fencing, 500 ms control leases, read-only enforcement, per-user undo), fsync'd `.flmj` v2 WAL journal, FL 26.2+ version floor, and `MockFl`. |
+| **`crates/flmp-assets`** | Write-once BLAKE3 + FastCDC content-addressed store (`16-256 KiB` chunks), zstd `.flp` checkpoints with hash-indexed base caching and `FLMP_Backups/` pre-overwrite backups, quarantine staging, local `.wav` macro/sample path resolution (rejecting UNC/SMB and symlink escapes), and read-only `.flp` plugin inspection. |
+| **`crates/flmp-midi`** | Local FL Studio MIDI bridge: Windows 11 25H2+ transient Windows MIDI Services loopbacks (with SHA-256-pinned Microsoft SDK fetch at build time), macOS CoreMIDI virtual ports + `reg.xml` binding, FL Studio auto-discovery + starter template lookup, and focus-safe Tier-2 Piano Roll note sync. |
+| **`crates/flmp-net`** | Peer-to-peer QUIC transport over `iroh 1.7`: `PublicRelay` hole-punching or strict `LocalOnly` LAN mode, bounded queues and per-peer rate limiters, resumable `HostCredentials`, multi-attempt join with stage progress, `flmp1...` invite tickets with separate Producer and Listen-Only secrets, prioritized streams (`+100` control / `-100` bulk), and datagrams. |
+| **`crates/flmp-daemon`** | Single `flmp` binary embedding both FL Studio Python scripts, procedural `2048px` supersampled icon renderer, GitHub Releases update checker, built-in safe uninstaller, modular session runtime & animated `egui`/`eframe` (`glow`) desktop UI. |
+| **`scripts/`** | Stdlib-only Python 3.12 FL Studio controller (`device_FLMP.py`, including topology fingerprinting, `OnDirtyChannel` / `OnProjectLoad`, hint bar coaching, Mixer FX slot sync) and Piano Roll note script (`(FLMP notes).pyscript`). |
 
 ---
 
@@ -298,8 +309,10 @@ FLMP stores all state locally on the user's machine:
 - **App preferences, cached sessions, CAS chunks & checkpoint quarantine:**
   - **Windows:** `%LOCALAPPDATA%\flmp\`
   - **macOS:** `~/.local/share/flmp/`
+- **Session project folders (disk-anchored fresh beats + co-located bundled samples):**
+  - `Documents/Image-Line/FL Studio/Projects/FLMP_Sessions/<SessionName>/`
 - **Materialized shared audio stems & samples:**
-  - `Documents/Image-Line/FL Studio/Projects/FLMP_Samples/`
+  - `Documents/Image-Line/FL Studio/Projects/FLMP_Samples/` (plus co-located beside the active `.flp`)
 - **Automatic `.flp` safety backups (before overwriting an existing local project):**
   - `<your-project-folder>/FLMP_Backups/`
 - **Installed FL Studio scripts:**

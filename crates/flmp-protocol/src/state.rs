@@ -3,6 +3,7 @@
 
 use crate::types::{
     LiveOp, NoteBatch, OpValue, PeerId, PeerInfo, SnapshotState, StampedOp, TargetId,
+    TopologySummary,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -24,6 +25,7 @@ pub enum RejectReason {
     ReadOnly,
     InvalidOp,
     LockedByPeer(PeerId),
+    StaleGeneration { expected: u64, got: u64 },
 }
 
 impl std::fmt::Display for RejectReason {
@@ -33,6 +35,10 @@ impl std::fmt::Display for RejectReason {
             RejectReason::ReadOnly => write!(f, "read-only viewer cannot modify project"),
             RejectReason::InvalidOp => write!(f, "invalid or out-of-bounds parameter operation"),
             RejectReason::LockedByPeer(p) => write!(f, "control currently held by peer {p}"),
+            RejectReason::StaleGeneration { expected, got } => write!(
+                f,
+                "out of step with project update (local gen {got}, session gen {expected})"
+            ),
         }
     }
 }
@@ -63,6 +69,32 @@ fn leaf_hash(target: TargetId, value: &OpValue) -> [u8; 32] {
     *blake3::hash(&buf).as_bytes()
 }
 
+fn note_leaf_hash(batch: &NoteBatch) -> [u8; 32] {
+    let mut buf = Vec::with_capacity(32 + batch.notes.len() * 48);
+    buf.extend_from_slice(b"FLMP-NOTES-V1");
+    buf.extend_from_slice(&batch.pattern.to_le_bytes());
+    buf.extend_from_slice(&batch.channel.to_le_bytes());
+    buf.extend_from_slice(&batch.ppq.to_le_bytes());
+    buf.extend_from_slice(&(batch.notes.len() as u32).to_le_bytes());
+    for n in &batch.notes {
+        buf.extend_from_slice(&n.number.to_le_bytes());
+        buf.extend_from_slice(&n.time.to_le_bytes());
+        buf.extend_from_slice(&n.length.to_le_bytes());
+        buf.extend_from_slice(&n.group.to_le_bytes());
+        buf.extend_from_slice(&((n.pan * 10_000.0).round() as i32).to_le_bytes());
+        buf.extend_from_slice(&((n.velocity * 10_000.0).round() as i32).to_le_bytes());
+        buf.extend_from_slice(&((n.release * 10_000.0).round() as i32).to_le_bytes());
+        buf.extend_from_slice(&n.color.to_le_bytes());
+        buf.extend_from_slice(&((n.fcut * 10_000.0).round() as i32).to_le_bytes());
+        buf.extend_from_slice(&((n.fres * 10_000.0).round() as i32).to_le_bytes());
+        buf.extend_from_slice(&((n.pitchofs * 10_000.0).round() as i32).to_le_bytes());
+        let flags = (u8::from(n.slide)) | (u8::from(n.porta) << 1) | (u8::from(n.muted) << 2);
+        buf.push(flags);
+        buf.extend_from_slice(&n.repeats.to_le_bytes());
+    }
+    *blake3::hash(&buf).as_bytes()
+}
+
 fn xor_into(dst: &mut [u8; 32], src: &[u8; 32]) {
     for (d, s) in dst.iter_mut().zip(src.iter()) {
         *d ^= *s;
@@ -78,6 +110,8 @@ pub struct StateMirror {
     rev: u64,
     values: BTreeMap<TargetId, OpValue>,
     leaves: HashMap<TargetId, [u8; 32]>,
+    notes: BTreeMap<(u16, u16), NoteBatch>,
+    note_leaves: HashMap<(u16, u16), [u8; 32]>,
     root_hash: [u8; 32],
     last_actor: HashMap<TargetId, (PeerId, u64)>,
 }
@@ -111,6 +145,37 @@ impl StateMirror {
         self.values.iter().map(|(&k, v)| (k, v.clone())).collect()
     }
 
+    pub fn notes(&self) -> Vec<NoteBatch> {
+        self.notes.values().cloned().collect()
+    }
+
+    pub fn note_batch(&self, pattern: u16, channel: u16) -> Option<&NoteBatch> {
+        self.notes.get(&(pattern, channel))
+    }
+
+    /// Store canonical Piano Roll notes for `(batch.pattern, batch.channel)` and update `root_hash` in O(1) batches.
+    pub fn set_notes(&mut self, mut batch: NoteBatch) {
+        for n in &mut batch.notes {
+            n.selected = false;
+        }
+        let key = (batch.pattern, batch.channel);
+        if let Some(old_leaf) = self.note_leaves.remove(&key) {
+            xor_into(&mut self.root_hash, &old_leaf);
+        }
+        let new_leaf = note_leaf_hash(&batch);
+        xor_into(&mut self.root_hash, &new_leaf);
+        self.note_leaves.insert(key, new_leaf);
+        self.notes.insert(key, batch);
+    }
+
+    /// Apply an authoritative Piano Roll note commit from the host (or WAL replay).
+    pub fn apply_notes(&mut self, rev: u64, batch: NoteBatch) {
+        if rev > self.rev {
+            self.rev = rev;
+        }
+        self.set_notes(batch);
+    }
+
     /// Apply a canonical `(target, value)` update, returning the previous value (if any)
     /// and updating `root_hash` in O(1).
     pub fn set(&mut self, target: TargetId, value: OpValue) -> Option<OpValue> {
@@ -137,12 +202,19 @@ impl StateMirror {
     pub fn load_snapshot(&mut self, snapshot: &SnapshotState) {
         self.values.clear();
         self.leaves.clear();
+        self.notes.clear();
+        self.note_leaves.clear();
         self.last_actor.clear();
         self.root_hash = [0u8; 32];
         self.rev = snapshot.rev;
         for (target, value) in snapshot.entries.iter().take(MAX_MIRROR_ENTRIES) {
             if target.is_in_bounds() && value.is_valid() {
                 self.set(*target, value.clone());
+            }
+        }
+        for batch in &snapshot.notes {
+            if batch.is_valid() {
+                self.set_notes(batch.clone());
             }
         }
     }
@@ -161,9 +233,9 @@ pub struct HostEngine {
     history: VecDeque<StampedOp>,
     undo_stacks: HashMap<PeerId, Vec<UndoEntry>>,
     active_gestures: HashMap<(PeerId, TargetId), Option<OpValue>>,
-    notes: BTreeMap<(u16, u16), NoteBatch>,
     head_checkpoint_hash: Option<[u8; 32]>,
     project_generation: u64,
+    topology: Option<TopologySummary>,
 }
 
 impl HostEngine {
@@ -180,9 +252,9 @@ impl HostEngine {
             history: VecDeque::with_capacity(256),
             undo_stacks: HashMap::new(),
             active_gestures: HashMap::new(),
-            notes: BTreeMap::new(),
             head_checkpoint_hash: None,
             project_generation: 0,
+            topology: None,
         }
     }
 
@@ -273,6 +345,24 @@ impl HostEngine {
             out.push(stamped);
         }
         out
+    }
+
+    /// Validate and apply a live operation from `actor` at monotonic time `now_ms`,
+    /// requiring `project_generation` to match the authoritative session generation.
+    pub fn apply_op_in_generation(
+        &mut self,
+        actor: PeerId,
+        project_generation: u64,
+        op: LiveOp,
+        now_ms: u64,
+    ) -> Result<Option<StampedOp>, RejectReason> {
+        if project_generation != self.project_generation {
+            return Err(RejectReason::StaleGeneration {
+                expected: self.project_generation,
+                got: project_generation,
+            });
+        }
+        self.apply_op(actor, op, now_ms)
     }
 
     /// Validate and apply a live operation from `actor` at monotonic time `now_ms`.
@@ -484,6 +574,35 @@ impl HostEngine {
         self.project_generation
     }
 
+    pub fn topology(&self) -> Option<TopologySummary> {
+        self.topology
+    }
+
+    pub fn set_topology(&mut self, topology: TopologySummary) {
+        if topology.is_populated() {
+            self.topology = Some(topology);
+        }
+    }
+
+    /// Clear indexed live mirror state when advancing to a new structural checkpoint generation
+    /// so stale channel/plugin indices from the previous project never replay onto the new one.
+    pub fn reset_mirror_for_new_generation(&mut self) {
+        let next_rev = self.mirror.rev();
+        self.mirror = StateMirror::new();
+        self.mirror.rev = next_rev;
+        self.leases.clear();
+        self.undo_stacks.clear();
+        self.active_gestures.clear();
+    }
+
+    /// Check whether `parent_hash` diverges from the current authoritative head without mutating state.
+    pub fn is_checkpoint_fork(&self, new_hash: [u8; 32], parent_hash: Option<[u8; 32]>) -> bool {
+        match self.head_checkpoint_hash {
+            Some(head) if head != new_hash => parent_hash != Some(head),
+            _ => false,
+        }
+    }
+
     /// Record a new checkpoint submission against the authoritative session head.
     /// Returns `true` if `parent_hash` diverged from the existing head (a structural fork).
     pub fn record_checkpoint(
@@ -492,23 +611,36 @@ impl HostEngine {
         parent_hash: Option<[u8; 32]>,
         promote_head: bool,
     ) -> bool {
-        let is_fork = match self.head_checkpoint_hash {
-            Some(head) if head != new_hash => parent_hash != Some(head),
-            _ => false,
-        };
+        let is_fork = self.is_checkpoint_fork(new_hash, parent_hash);
         if promote_head || (!is_fork && self.head_checkpoint_hash != Some(new_hash)) {
+            let changed = self.head_checkpoint_hash != Some(new_hash);
             self.head_checkpoint_hash = Some(new_hash);
-            self.project_generation = self.project_generation.saturating_add(1);
+            if changed {
+                self.project_generation = self.project_generation.saturating_add(1);
+                self.reset_mirror_for_new_generation();
+            }
         }
         is_fork
     }
 
-    /// Commit a Piano Roll note batch into authoritative host state with monotonic revision ordering.
-    pub fn commit_notes(
+    /// Commit a Piano Roll note batch while enforcing generation alignment.
+    pub fn commit_notes_in_generation(
         &mut self,
         actor: PeerId,
-        mut batch: NoteBatch,
+        project_generation: u64,
+        batch: NoteBatch,
     ) -> Result<u64, RejectReason> {
+        if project_generation != self.project_generation {
+            return Err(RejectReason::StaleGeneration {
+                expected: self.project_generation,
+                got: project_generation,
+            });
+        }
+        self.commit_notes(actor, batch)
+    }
+
+    /// Commit a Piano Roll note batch into authoritative host state with monotonic revision ordering.
+    pub fn commit_notes(&mut self, actor: PeerId, batch: NoteBatch) -> Result<u64, RejectReason> {
         let Some(peer) = self.peers.get(&actor) else {
             return Err(RejectReason::UnknownPeer);
         };
@@ -518,12 +650,8 @@ impl HostEngine {
         if !batch.is_valid() {
             return Err(RejectReason::InvalidOp);
         }
-        for n in &mut batch.notes {
-            n.selected = false;
-        }
-        self.mirror.rev += 1;
-        let rev = self.mirror.rev;
-        self.notes.insert((batch.pattern, batch.channel), batch);
+        let rev = self.mirror.rev + 1;
+        self.mirror.apply_notes(rev, batch);
         Ok(rev)
     }
 
@@ -534,9 +662,10 @@ impl HostEngine {
             baton_holder: self.baton_holder,
             entries: self.mirror.entries(),
             peers: self.peers(),
-            notes: self.notes.values().cloned().collect(),
+            notes: self.mirror.notes(),
             head_checkpoint_hash: self.head_checkpoint_hash,
             project_generation: self.project_generation,
+            topology: self.topology,
         }
     }
 
@@ -822,19 +951,71 @@ mod tests {
             }],
         };
         let r1 = engine.commit_notes(host.id, batch.clone()).unwrap();
+        let hash_after_notes = engine.root_hash();
+        assert_ne!(
+            hash_after_notes, [0u8; 32],
+            "note commits must contribute to state root_hash for drift detection"
+        );
         let r2 = engine.commit_notes(editor.id, batch).unwrap();
         assert!(r2 > r1);
+        // Same canonical note content (even with selected=true) must keep identical root_hash.
+        assert_eq!(engine.root_hash(), hash_after_notes);
         let snap = engine.snapshot();
         assert_eq!(snap.notes.len(), 1);
         assert!(!snap.notes[0].notes[0].selected);
+
+        let mut fresh_mirror = StateMirror::new();
+        fresh_mirror.load_snapshot(&snap);
+        assert_eq!(fresh_mirror.root_hash(), engine.root_hash());
+        assert_eq!(fresh_mirror.notes().len(), 1);
+
+        // Re-hosting from mirror must preserve Piano Roll notes identically.
+        let rehosted = HostEngine::rehost_from_mirror("Rehosted", editor.clone(), fresh_mirror);
+        assert_eq!(rehosted.snapshot().notes.len(), 1);
+        assert_eq!(rehosted.root_hash(), engine.root_hash());
 
         // Checkpoint lineage & fork detection.
         let h1 = [1u8; 32];
         let h2 = [2u8; 32];
         let h3 = [3u8; 32];
         assert!(!engine.record_checkpoint(h1, None, true));
+        assert_eq!(engine.project_generation(), 1);
         assert!(!engine.record_checkpoint(h2, Some(h1), false));
+        assert_eq!(engine.project_generation(), 2);
         assert!(engine.record_checkpoint(h3, Some(h1), false)); // parent is stale h1 != head h2 -> FORK!
         assert_eq!(engine.head_checkpoint_hash(), Some(h2));
+        assert_eq!(engine.project_generation(), 2);
+
+        // Generation fencing: stale-generation op must be rejected (prevents row-#2 cross-plugin overwrite!).
+        let stale = engine.apply_op_in_generation(
+            editor.id,
+            1,
+            LiveOp {
+                target: TargetId::ChannelName { channel: 2 },
+                value: OpValue::Text("FL Keys".into()),
+                gesture_end: true,
+            },
+            100,
+        );
+        assert_eq!(
+            stale,
+            Err(RejectReason::StaleGeneration {
+                expected: 2,
+                got: 1
+            })
+        );
+
+        // Matching generation succeeds cleanly.
+        let current = engine.apply_op_in_generation(
+            editor.id,
+            2,
+            LiveOp {
+                target: TargetId::MixerSlotMix { track: 1, slot: 0 },
+                value: OpValue::F32(0.5),
+                gesture_end: true,
+            },
+            110,
+        );
+        assert!(current.unwrap().is_some());
     }
 }

@@ -364,6 +364,39 @@ pub fn detect_fl_studio_path() -> Option<PathBuf> {
     scan_fl_studio_installations().into_iter().next()
 }
 
+/// Locate FL Studio's official clean starter `.flp` template (`Basic with limiter.flp` or `Empty.flp`)
+/// so a fresh collaboration session can be disk-anchored on minute 1 without synthetic `.flp` bytes.
+pub fn find_fl_starter_template(fl_install_path: Option<&Path>) -> Option<PathBuf> {
+    let target = fl_install_path
+        .and_then(normalize_fl_install_path)
+        .or_else(detect_fl_studio_path)?;
+
+    #[cfg(target_os = "macos")]
+    let templates_root = target
+        .join("Contents")
+        .join("Resources")
+        .join("FL")
+        .join("Data")
+        .join("Templates");
+    #[cfg(windows)]
+    let templates_root = target.parent()?.join("Data").join("Templates");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let templates_root = target.parent()?.join("Data").join("Templates");
+
+    for rel in [
+        Path::new("Minimal")
+            .join("Basic with limiter")
+            .join("Basic with limiter.flp"),
+        Path::new("Empty").join("Empty.flp"),
+    ] {
+        let candidate = templates_root.join(rel);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// Launch FL Studio (optionally opening a `.flp` project file directly).
 pub fn launch_fl_studio(
     fl_install_path: &Path,

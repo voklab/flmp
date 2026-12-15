@@ -211,6 +211,14 @@ pub enum TargetId {
     MixerSlotsEnabled {
         track: u16,
     },
+    MixerSlotMute {
+        track: u16,
+        slot: u16,
+    },
+    MixerSlotMix {
+        track: u16,
+        slot: u16,
+    },
 
     // Channel rack parameters (global unfiltered channel index)
     ChannelVolume {
@@ -277,6 +285,7 @@ impl TargetId {
                 | TargetId::MixerEqGain { .. }
                 | TargetId::MixerEqFreq { .. }
                 | TargetId::MixerEqBw { .. }
+                | TargetId::MixerSlotMix { .. }
                 | TargetId::ChannelVolume { .. }
                 | TargetId::ChannelPan { .. }
                 | TargetId::ChannelPitch { .. }
@@ -301,6 +310,9 @@ impl TargetId {
             | TargetId::MixerColor { track }
             | TargetId::MixerArm { track }
             | TargetId::MixerSlotsEnabled { track } => track <= 512,
+            TargetId::MixerSlotMute { track, slot } | TargetId::MixerSlotMix { track, slot } => {
+                track <= 512 && slot < 64
+            }
             TargetId::MixerEqGain { track, band }
             | TargetId::MixerEqFreq { track, band }
             | TargetId::MixerEqBw { track, band } => track <= 512 && band <= 2,
@@ -352,6 +364,8 @@ impl TargetId {
             TargetId::MixerEqBw { track, band } => (23, track, band, 0),
             TargetId::MixerArm { track } => (24, track, 0, 0),
             TargetId::MixerSlotsEnabled { track } => (25, track, 0, 0),
+            TargetId::MixerSlotMute { track, slot } => (26, track, slot, 0),
+            TargetId::MixerSlotMix { track, slot } => (27, track, slot, 0),
             TargetId::ChannelVolume { channel } => (30, channel, 0, 0),
             TargetId::ChannelPan { channel } => (31, channel, 0, 0),
             TargetId::ChannelPitch { channel } => (32, channel, 0, 0),
@@ -393,6 +407,8 @@ impl TargetId {
             23 => TargetId::MixerEqBw { track: a, band: b },
             24 => TargetId::MixerArm { track: a },
             25 => TargetId::MixerSlotsEnabled { track: a },
+            26 => TargetId::MixerSlotMute { track: a, slot: b },
+            27 => TargetId::MixerSlotMix { track: a, slot: b },
             30 => TargetId::ChannelVolume { channel: a },
             31 => TargetId::ChannelPan { channel: a },
             32 => TargetId::ChannelPitch { channel: a },
@@ -575,6 +591,36 @@ impl NoteBatch {
     }
 }
 
+/// Compact structural fingerprint of the local FL Studio project (excludes editable display names/colors/knobs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopologySummary {
+    pub channel_count: u16,
+    pub fx_slot_count: u16,
+    pub topology_hash: u64,
+}
+
+impl TopologySummary {
+    pub fn is_populated(&self) -> bool {
+        self.topology_hash != 0 || self.channel_count > 0 || self.fx_slot_count > 0
+    }
+}
+
+/// Instant broadcast when a collaborator adds/replaces/deletes a plugin, FX slot, or sample.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructureNotice {
+    pub peer: PeerId,
+    pub topology: TopologySummary,
+    pub summary: String,
+}
+
+/// Sample file reference bundled with a `.flp` checkpoint so receivers hold Load until audio arrives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundledSampleRef {
+    pub file_hash: [u8; 32],
+    pub file_name: String,
+    pub total_bytes: u64,
+}
+
 /// Full live-state snapshot exchanged on join, reconnect, or hash mismatch repair.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotState {
@@ -589,6 +635,8 @@ pub struct SnapshotState {
     pub head_checkpoint_hash: Option<[u8; 32]>,
     #[serde(default)]
     pub project_generation: u64,
+    #[serde(default)]
+    pub topology: Option<TopologySummary>,
 }
 
 /// Content-addressed audio sample or owner-frozen stem announcement.
@@ -655,6 +703,8 @@ pub enum BulkStreamMsg {
         mirror_rev: u64,
         #[serde(default)]
         is_fork: bool,
+        #[serde(default)]
+        bundled_samples: Vec<BundledSampleRef>,
     },
     CasChunk {
         hash: [u8; 32],
@@ -689,14 +739,23 @@ pub enum ClientMsg {
     },
     ProposeOps {
         client_seq: u32,
+        #[serde(default)]
+        project_generation: u64,
         ops: Vec<LiveOp>,
     },
     RequestUndo,
     AcquireBaton,
     ReleaseBaton,
     ProposeNotes {
+        #[serde(default)]
+        project_generation: u64,
         batch: NoteBatch,
     },
+    StructureChanged {
+        topology: TopologySummary,
+        summary: String,
+    },
+    UpdateTopology(TopologySummary),
     AnnounceAsset(AssetOffer),
     RequestChunk {
         hash: [u8; 32],
@@ -735,6 +794,12 @@ pub enum HostMsg {
     Snapshot(SnapshotState),
     BatonChanged {
         holder: Option<PeerId>,
+    },
+    StructureActivity(StructureNotice),
+    GenerationChanged {
+        project_generation: u64,
+        head_checkpoint_hash: Option<[u8; 32]>,
+        topology: Option<TopologySummary>,
     },
     NotesCommitted {
         rev: u64,
