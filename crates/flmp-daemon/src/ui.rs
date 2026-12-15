@@ -1331,11 +1331,9 @@ impl FlmpApp {
                             } else {
                                 NetMode::LocalOnly
                             };
-                            let proj = sess
-                                .project_path
-                                .clone()
-                                .filter(|p| p.is_file())
-                                .or_else(|| snap.active_project_path.clone());
+                            // Never fall back to an unrelated active_project_path when resuming a
+                            // hosted session whose original `.flp` was moved or unlinked.
+                            let proj = sess.project_path.clone().filter(|p| p.is_file());
                             self.controller.send(UiAction::StartHost {
                                 session_name: sess.session_name.clone(),
                                 user_name: self.user_name.clone(),
@@ -1571,6 +1569,28 @@ impl FlmpApp {
             }
         });
 
+        // 1b. Project-identity join gate: keep live edits paused until the guest opens the
+        // shared `.flp` (or explicitly confirms they already have it open in FL Studio).
+        if snap.awaiting_project_load {
+            ui.add_space(12.0);
+            tinted_glass_card(ui, DOT_AMBER, |ui| {
+                section_heading(ui, "Load Session Project to Go Live", None);
+                ui.add_space(4.0);
+                wrapped_label(
+                    ui,
+                    RichText::new(
+                        "Live edits are paused so your currently open FL Studio beat is never overwritten. Click Save & Open below when the host's project arrives.",
+                    )
+                    .size(12.0)
+                    .color(TEXT_SECONDARY),
+                );
+                ui.add_space(6.0);
+                if ghost_compact_button(ui, "Already open in FL — Go Live").clicked() {
+                    self.controller.send(UiAction::ArmLiveSyncOnCurrentProject);
+                }
+            });
+        }
+
         // 2. Incoming `.flp` Project Files (bidirectional Host <-> Producer, 1-click Update or Save & Open!)
         if !snap.quarantined_checkpoints.is_empty() {
             ui.add_space(12.0);
@@ -1647,10 +1667,18 @@ impl FlmpApp {
                     ui.add_space(5.0);
                     ui.horizontal_wrapped(|ui| {
                         if let Some(linked_path) = &snap.active_project_path {
+                            let versioned_dest = flmp_assets::delta::versioned_checkpoint_path(
+                                linked_path,
+                                checkpoint_rev,
+                                &expected_hash,
+                            );
                             if accent_compact_button(ui, "Update & Open in FL", true)
                                 .on_hover_text(format!(
-                                    "Update {} and open in FL Studio (if asked about 'Invalid project data folder', pick 'Reset project data folder' -> Ok)",
-                                    linked_path.display()
+                                    "Save as {} and open in FL Studio without overwriting your currently open file",
+                                    versioned_dest
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("updated.flp")
                                 ))
                                 .clicked()
                             {
@@ -1658,7 +1686,7 @@ impl FlmpApp {
                                     author_id,
                                     checkpoint_rev,
                                     expected_hash,
-                                    dest_path: Some(linked_path.clone()),
+                                    dest_path: Some(versioned_dest),
                                     open_in_fl: true,
                                 });
                             }

@@ -394,7 +394,7 @@ pub fn launch_fl_studio(
         {
             cmd.arg("-a").arg(&target);
             if let Some(flp) = project_flp {
-                cmd.arg("--args").arg(flp);
+                cmd.arg(flp);
             }
             let status = cmd
                 .status()
@@ -1023,14 +1023,15 @@ fn find_matching_key_end(xml: &str, body_start: usize) -> Option<usize> {
     let mut scan = body_start;
     let bytes = xml.as_bytes();
     while scan < bytes.len() {
-        if xml[scan..].starts_with("<Key ") || xml[scan..].starts_with("<Key>") {
+        let rest = &bytes[scan..];
+        if rest.starts_with(b"<Key ") || rest.starts_with(b"<Key>") {
             // Self-closing `<Key .../>` does not increase nesting depth.
-            let tag_end = xml[scan..].find('>')?;
-            if !xml[scan..scan + tag_end].ends_with('/') {
+            let tag_end = rest.iter().position(|&b| b == b'>')?;
+            if tag_end == 0 || rest[tag_end - 1] != b'/' {
                 depth += 1;
             }
             scan += tag_end + 1;
-        } else if xml[scan..].starts_with("</Key>") {
+        } else if rest.starts_with(b"</Key>") {
             depth -= 1;
             if depth == 0 {
                 return Some(scan);
@@ -1299,5 +1300,29 @@ mod tests {
         let mut list = vec![plain.clone(), mac_25.clone(), mac_26.clone()];
         sort_and_dedup_fl_paths(&mut list);
         assert_eq!(list, vec![mac_26, mac_25, plain]);
+    }
+
+    #[test]
+    fn macos_reg_xml_patch_handles_non_ascii_utf8_without_panicking() {
+        let xml = r#"<XMLReg>
+  <Key Name="Software">
+    <Key Name="Image-Line">
+      <Key Name="FL Studio 26">
+        <Key Name="Devices">
+          <Key Name="MIDI input">
+            <Key Name="José Übung">
+              <Value Name="Port" Type="2">10</Value>
+            </Key>
+          </Key>
+          <Key Name="MIDI output">
+          </Key>
+        </Key>
+      </Key>
+    </Key>
+  </Key>
+</XMLReg>"#;
+        let patched = patch_macos_reg_xml(xml, "FLMP Link", "FLMP", 254).unwrap();
+        assert!(patched.contains(r#"<Key Name="José Übung">"#));
+        assert_eq!(patched.matches(r#"<Key Name="FLMP Link">"#).count(), 2);
     }
 }

@@ -596,14 +596,26 @@ async fn run_host_actor(
                     HostCommand::LocalOps(ops) => {
                         let now = now_unix_ms();
                         let mut committed = Vec::new();
+                        let mut reverts = Vec::new();
                         for op in ops {
+                            let target = op.target;
                             match engine.apply_op(host_id, op, now) {
                                 Ok(Some(s)) => committed.push(s),
                                 Ok(None) => {}
                                 Err(reason) => {
                                     debug!(%reason, "host local op blocked by active peer lease");
+                                    if let Some(val) = engine.mirror().get(&target).cloned() {
+                                        reverts.push(LiveOp {
+                                            target,
+                                            value: val,
+                                            gesture_end: true,
+                                        });
+                                    }
                                 }
                             }
+                        }
+                        if !reverts.is_empty() {
+                            let _ = evt_tx.send(HostEvent::ApplyToLocalFl(reverts));
                         }
                         if !committed.is_empty() {
                             broadcast_commit(&peers, &mut journal, committed, engine.root_hash(), &evt_tx);

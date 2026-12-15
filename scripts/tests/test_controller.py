@@ -17,6 +17,8 @@ def install_fl_mocks():
         "mixer_sep": {0: 0.0, 1: 0.0, 2: 0.0, 3: 0.0},
         "mixer_mute": {0: False, 1: False, 2: False, 3: False},
         "mixer_solo": {0: False, 1: False, 2: False, 3: False},
+        "mixer_polarity": {0: False, 1: False, 2: False, 3: False},
+        "mixer_swap_lr": {0: False, 1: False, 2: False, 3: False},
         "mixer_name": {0: "Master", 1: "Insert 1", 2: "Insert 2", 3: "Insert 3"},
         "mixer_color": {0: 0, 1: 0, 2: 0, 3: 0},
         "chan_vol": {0: 0.78, 1: 0.78},
@@ -29,9 +31,14 @@ def install_fl_mocks():
         "chan_color": {0: 0, 1: 0},
         "grid": {},  # (pat, ch, step) -> 0/1
         "pattern": 1,
+        "pattern_beats": {1: 4, 2: 4},
         "selected_channel": 0,
         "selected_mixer": 0,
         "focused_form": 0,
+        "active_effect": None,
+        "valid_plugins": set(),
+        "popup_open": False,
+        "menu_events": [],
         "sysex_out": [],
         "highlights": [],
     }
@@ -71,6 +78,8 @@ def install_fl_mocks():
 
     general = types.ModuleType("general")
     general.getVersion = lambda: 45
+    general.getRecPPQ = lambda: 96
+    general.getRecPPB = lambda: 384
 
     def processRECEvent(ev_id, val, flags):
         if ev_id == midi.REC_Tempo:
@@ -97,6 +106,27 @@ def install_fl_mocks():
     mixer.muteTrack = lambda t: state["mixer_mute"].__setitem__(t, not state["mixer_mute"][t])
     mixer.isTrackSolo = lambda t: state["mixer_solo"][t]
     mixer.soloTrack = lambda t: state["mixer_solo"].__setitem__(t, not state["mixer_solo"][t])
+    mixer.isTrackRevPolarity = lambda t: state["mixer_polarity"][t]
+
+    def revTrackPolarity(t, value=-1):
+        if value == -1:
+            state["mixer_polarity"][t] = not state["mixer_polarity"][t]
+        else:
+            state["mixer_polarity"][t] = bool(value)
+
+    mixer.revTrackPolarity = revTrackPolarity
+    mixer.isTrackSwapChannels = lambda t: state["mixer_swap_lr"][t]
+
+    def swapTrackChannels(t, value=-1):
+        # Official FL API: omitting value (default 0/False in FL 26 stubs) turns swap OFF;
+        # passing explicit 0/1 sets exact state.
+        if value == -1:
+            state["mixer_swap_lr"][t] = False
+        else:
+            state["mixer_swap_lr"][t] = bool(value)
+
+    mixer.swapTrackChannels = swapTrackChannels
+    mixer.getActiveEffectIndex = lambda: state["active_effect"]
     mixer.getTrackName = lambda t: state["mixer_name"][t]
     mixer.setTrackName = lambda t, s: state["mixer_name"].__setitem__(t, s)
     mixer.getTrackColor = lambda t: state["mixer_color"][t]
@@ -104,19 +134,84 @@ def install_fl_mocks():
     mixer.setRouteTo = lambda s, d, v: None
     mixer.afterRoutingChanged = lambda: None
 
+    # Official FL Studio channel signatures (enforcing mode / pickupMode / value / useGlobalIndex).
     channels = types.ModuleType("channels")
     channels.channelCount = lambda global_mode=0: 2
     channels.selectedChannel = lambda a=0, b=0, g=1: state["selected_channel"]
-    channels.getChannelVolume = lambda c, g=False: state["chan_vol"][c]
-    channels.setChannelVolume = lambda c, v, pm=0, g=False: state["chan_vol"].__setitem__(c, v)
-    channels.getChannelPan = lambda c, g=False: state["chan_pan"][c]
-    channels.setChannelPan = lambda c, v, pm=0, g=False: state["chan_pan"].__setitem__(c, v)
-    channels.getChannelPitch = lambda c, g=False: state["chan_pitch"][c]
-    channels.setChannelPitch = lambda c, v, pm=0, g=False: state["chan_pitch"].__setitem__(c, v)
-    channels.isChannelMuted = lambda c, g=False: state["chan_mute"][c]
-    channels.muteChannel = lambda c, g=False: state["chan_mute"].__setitem__(c, not state["chan_mute"][c])
-    channels.isChannelSolo = lambda c, g=False: state["chan_solo"][c]
-    channels.soloChannel = lambda c, g=False: state["chan_solo"].__setitem__(c, not state["chan_solo"][c])
+    channels.selectOneChannel = lambda c, g=False: state.__setitem__("selected_channel", c)
+
+    def getChannelVolume(c, mode=0, useGlobalIndex=False):
+        if not useGlobalIndex:
+            raise AssertionError("getChannelVolume called without useGlobalIndex=True")
+        if mode:
+            return -5.2  # dB representation when mode=1/True
+        return state["chan_vol"][c]
+
+    def setChannelVolume(c, v, pickupMode=0, useGlobalIndex=False):
+        if not useGlobalIndex:
+            raise AssertionError("setChannelVolume called without useGlobalIndex=True")
+        state["chan_vol"][c] = v
+
+    def getChannelPan(c, useGlobalIndex=False):
+        if not useGlobalIndex:
+            raise AssertionError("getChannelPan called without useGlobalIndex=True")
+        return state["chan_pan"][c]
+
+    def setChannelPan(c, v, pickupMode=0, useGlobalIndex=False):
+        if not useGlobalIndex:
+            raise AssertionError("setChannelPan called without useGlobalIndex=True")
+        state["chan_pan"][c] = v
+
+    def getChannelPitch(c, mode=0, useGlobalIndex=False):
+        if not useGlobalIndex:
+            raise AssertionError("getChannelPitch called without useGlobalIndex=True")
+        if mode:
+            return 200.0  # cents when mode=1/True
+        return state["chan_pitch"][c]
+
+    def setChannelPitch(c, v, mode=0, pickupMode=0, useGlobalIndex=False):
+        if not useGlobalIndex:
+            raise AssertionError("setChannelPitch called without useGlobalIndex=True")
+        if mode != 0 or pickupMode != 0:
+            raise AssertionError(f"unexpected mode={mode} pickupMode={pickupMode}")
+        state["chan_pitch"][c] = v
+
+    def isChannelMuted(c, useGlobalIndex=False):
+        if not useGlobalIndex:
+            raise AssertionError("isChannelMuted called without useGlobalIndex=True")
+        return state["chan_mute"][c]
+
+    def muteChannel(c, value=-1, useGlobalIndex=False):
+        if not useGlobalIndex:
+            raise AssertionError("muteChannel called without useGlobalIndex=True")
+        if value == -1:
+            state["chan_mute"][c] = not state["chan_mute"][c]
+        else:
+            state["chan_mute"][c] = bool(value)
+
+    def isChannelSolo(c, useGlobalIndex=False):
+        if not useGlobalIndex:
+            raise AssertionError("isChannelSolo called without useGlobalIndex=True")
+        return state["chan_solo"][c]
+
+    def soloChannel(c, value=-1, useGlobalIndex=False):
+        if not useGlobalIndex:
+            raise AssertionError("soloChannel called without useGlobalIndex=True")
+        if value == -1:
+            state["chan_solo"][c] = not state["chan_solo"][c]
+        else:
+            state["chan_solo"][c] = bool(value)
+
+    channels.getChannelVolume = getChannelVolume
+    channels.setChannelVolume = setChannelVolume
+    channels.getChannelPan = getChannelPan
+    channels.setChannelPan = setChannelPan
+    channels.getChannelPitch = getChannelPitch
+    channels.setChannelPitch = setChannelPitch
+    channels.isChannelMuted = isChannelMuted
+    channels.muteChannel = muteChannel
+    channels.isChannelSolo = isChannelSolo
+    channels.soloChannel = soloChannel
     channels.getTargetFxTrack = lambda c, g=False: state["chan_target"][c]
     channels.setTargetFxTrack = lambda c, t, g=False: state["chan_target"].__setitem__(c, t)
     channels.getChannelName = lambda c, g=False: state["chan_name"][c]
@@ -128,22 +223,34 @@ def install_fl_mocks():
 
     patterns = types.ModuleType("patterns")
     patterns.patternNumber = lambda: state["pattern"]
+    patterns.patternCount = lambda: 4
     patterns.jumpToPattern = lambda p: state.__setitem__("pattern", p)
-    patterns.getPatternLength = lambda p: 16
+    patterns.getPatternLength = lambda p: state["pattern_beats"].get(p, 4)
     patterns.setPatternName = lambda p, s: None
     patterns.setPatternColor = lambda p, c: None
 
     plugins = types.ModuleType("plugins")
-    plugins.isValid = lambda idx, slot=-1: False
+    plugins.isValid = lambda idx, slot=-1: (idx, slot) in state["valid_plugins"]
 
     transport = types.ModuleType("transport")
-    transport.globalTransport = lambda cmd, val: None
+
+    def globalTransport(cmd, val):
+        state["menu_events"].append(("transport", cmd, val))
+        if cmd == midi.FPT_Menu:
+            state["popup_open"] = True
+
+    transport.globalTransport = globalTransport
 
     ui = types.ModuleType("ui")
     ui.getVersion = lambda flag: {0: 26, 1: 2, 2: 0}.get(flag, 0)
     ui.getFocused = lambda wid: state["focused_form"] == wid
     ui.getFocusedFormID = lambda: state["focused_form"]
-    ui.isInPopupMenu = lambda: False
+    ui.isInPopupMenu = lambda: state["popup_open"]
+    ui.showWindow = lambda wid: state["menu_events"].append(("showWindow", wid))
+    ui.setFocused = lambda wid: state.__setitem__("focused_form", wid)
+    ui.right = lambda: state["menu_events"].append(("right",))
+    ui.down = lambda: state["menu_events"].append(("down",))
+    ui.enter = lambda: state["menu_events"].append(("enter",))
     ui.crDisplayRect = lambda *args: state["highlights"].append(("cr", args))
     ui.miDisplayRect = lambda *args: state["highlights"].append(("mi", args))
 
@@ -286,6 +393,133 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(len(dirty_msgs), 1)
         pat, ch = struct.unpack("<HH", dirty_msgs[0][4])
         self.assertEqual((pat, ch), (1, 1))
+
+    def test_channel_and_mixer_api_signatures_and_steps_from_beats(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        req = ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)
+        ctrl.OnSysEx(FakeEvent(req))
+
+        # Full sync must read normalized channel volume/pitch (not dB/cents) and scan all 16 steps for 4 beats.
+        self.assertAlmostEqual(ctrl._cache[(ctrl.TAG_CHAN_VOL, 0, 0, 0)], 0.78, places=5)
+        self.assertAlmostEqual(ctrl._cache[(ctrl.TAG_CHAN_PITCH, 0, 0, 0)], 0.0, places=5)
+        self.assertIn((ctrl.TAG_STEP_BIT, 1, 0, 15), ctrl._cache)
+
+        # Remote apply: channel pitch, mute ON then OFF, mixer polarity ON then OFF, swap L/R ON then OFF.
+        p1 = (
+            bytes((4,))
+            + ctrl.encode_op((ctrl.TAG_CHAN_PITCH, 0, 0, 0), 0.25, True)
+            + ctrl.encode_op((ctrl.TAG_CHAN_MUTE, 0, 0, 0), True, True)
+            + ctrl.encode_op((ctrl.TAG_MIXER_POLARITY, 1, 0, 0), True, True)
+            + ctrl.encode_op((ctrl.TAG_MIXER_SWAP_LR, 1, 0, 0), True, True)
+        )
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, p1, 2, 1, ctrl.FLAG_NEEDS_ACK)))
+        self.assertAlmostEqual(state["chan_pitch"][0], 0.25, places=5)
+        self.assertTrue(state["chan_mute"][0])
+        self.assertTrue(state["mixer_polarity"][1])
+        self.assertTrue(state["mixer_swap_lr"][1])
+
+        p2 = (
+            bytes((3,))
+            + ctrl.encode_op((ctrl.TAG_CHAN_MUTE, 0, 0, 0), False, True)
+            + ctrl.encode_op((ctrl.TAG_MIXER_POLARITY, 1, 0, 0), False, True)
+            + ctrl.encode_op((ctrl.TAG_MIXER_SWAP_LR, 1, 0, 0), False, True)
+        )
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, p2, 3, 2, ctrl.FLAG_NEEDS_ACK)))
+        self.assertFalse(state["chan_mute"][0])
+        self.assertFalse(state["mixer_polarity"][1])
+        self.assertFalse(state["mixer_swap_lr"][1])
+
+    def test_focused_effect_decode_uses_official_api_and_upper_bits(self):
+        ctrl, state = install_fl_mocks()
+        state["valid_plugins"].add((5, 2))
+        state["focused_form"] = sys.modules["midi"].widPluginEffect
+        state["active_effect"] = (5, 2)
+        self.assertEqual(ctrl._active_focused_plugin(), (5, 2))
+
+        # Fallback form-ID bit layout: (track << 22) | (slot << 16)
+        state["active_effect"] = None
+        sys.modules["ui"].getFocused = lambda wid: wid == sys.modules["midi"].widPluginEffect
+        sys.modules["ui"].getFocusedFormID = lambda: (5 << 22) | (2 << 16)
+        self.assertEqual(ctrl._active_focused_plugin(), (5, 2))
+
+    def test_echo_suppression_does_not_publish_abandoned_value_on_return(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+        state["sysex_out"].clear()
+
+        # Remote sets mixer track 1 volume to 0.5.
+        p = bytes((1,)) + ctrl.encode_op((ctrl.TAG_MIXER_VOL, 1, 0, 0), 0.5, True)
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, p, 2, 1, ctrl.FLAG_NEEDS_ACK)))
+        state["sysex_out"].clear()
+
+        # Local user drags to 0.6, then immediately returns to 0.5 during the echo suppression window.
+        state["mixer_vol"][1] = 0.6
+        ctrl.OnDirtyMixerTrack(1)
+        ctrl.OnRefresh(sys.modules["midi"].HW_Dirty_Mixer_Controls)
+        state["sysex_out"].clear()
+
+        state["mixer_vol"][1] = 0.5
+        ctrl.OnDirtyMixerTrack(1)
+        ctrl.OnRefresh(sys.modules["midi"].HW_Dirty_Mixer_Controls)
+
+        # Force settle delay to elapse and flush.
+        for entry in ctrl._continuous_pending.values():
+            entry[1] -= 1.0
+        ctrl._flush_outbound(ctrl.time.monotonic())
+
+        # Final settled value MUST be 0.5, never the abandoned 0.6!
+        ops = []
+        for w in state["sysex_out"]:
+            mtype, _, _, _, dec_p = ctrl.parse_frame(w)
+            if mtype == ctrl.MSG_OP_BATCH:
+                ops.extend(ctrl.decode_op_batch(dec_p))
+        self.assertTrue(ops)
+        self.assertAlmostEqual(ops[-1][1], 0.5, places=5)
+
+    def test_remote_step_on_other_pattern_does_not_hijack_active_pattern(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+        state["pattern"] = 1
+
+        # Remote step edit for pattern 2 must NOT jump the user away from pattern 1.
+        p = bytes((1,)) + ctrl.encode_op((ctrl.TAG_STEP_BIT, 2, 0, 3), True, True)
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, p, 2, 1, ctrl.FLAG_NEEDS_ACK)))
+        self.assertEqual(state["pattern"], 1)
+        self.assertNotIn((2, 0, 3), state["grid"])
+
+        # When the producer voluntarily switches to pattern 2, the deferred step applies cleanly.
+        state["pattern"] = 2
+        ctrl.OnRefresh(sys.modules["midi"].HW_Dirty_Patterns)
+        self.assertEqual(state["grid"].get((2, 0, 3)), 1)
+
+    def test_note_trigger_aborts_on_missing_channel_and_out_of_order_sysex_rejected(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+
+        # Channel 2 does not exist (channelCount == 2 -> valid 0, 1). Must abort without opening menu!
+        trig = struct.pack("<IHHB", 7, 1, 2, 2)
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_NOTE_TRIGGER, trig, 2, 1, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnIdle()
+        self.assertEqual(state["menu_events"], [])
+        self.assertIsNone(ctrl._note_trigger)
+
+        # Reliable sequence replay 10 -> 11 -> 10 must NOT revert fader from 0.75 back to 0.25!
+        p10 = bytes((1,)) + ctrl.encode_op((ctrl.TAG_MIXER_VOL, 1, 0, 0), 0.25, True)
+        p11 = bytes((1,)) + ctrl.encode_op((ctrl.TAG_MIXER_VOL, 1, 0, 0), 0.75, True)
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, p10, 10, 0, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, p11, 11, 0, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, p10, 10, 0, ctrl.FLAG_NEEDS_ACK)))
+        self.assertAlmostEqual(state["mixer_vol"][1], 0.75, places=5)
+
+        # OnInit must reset reliable seq state so frame 1 after restart is not treated as duplicate.
+        ctrl.OnInit()
+        p1 = bytes((1,)) + ctrl.encode_op((ctrl.TAG_MIXER_VOL, 1, 0, 0), 0.33, True)
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, p1, 11, 0, ctrl.FLAG_NEEDS_ACK)))
+        self.assertAlmostEqual(state["mixer_vol"][1], 0.33, places=5)
 
 
 if __name__ == "__main__":

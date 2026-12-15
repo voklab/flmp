@@ -48,6 +48,13 @@ async fn live_fl_studio_2026_bidirectional_sync_smoke() {
     }
 
     let already_running = is_fl_studio_running();
+    let allow_attach = std::env::var("FLMP_LIVE_TEST_ALLOW_ATTACH")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    assert!(
+        !already_running || allow_attach,
+        "Refusing to attach live smoke test to an already-running FL Studio instance (risk of modifying open user work). Close FL Studio first or set FLMP_LIVE_TEST_ALLOW_ATTACH=1 explicitly."
+    );
     let t_launch = Instant::now();
     let mut fl_child = if already_running {
         println!(

@@ -170,7 +170,7 @@ pub fn spawn_live_midi_bridge(
         let mut reassembler = SysExReassembler::default();
         let mut tx_seq: u16 = 0;
         let mut last_rx_seq: u16 = 0;
-        let mut last_rx_reliable_seq: Option<u16> = None;
+        let mut rx_seen_reliable: VecDeque<u16> = VecDeque::with_capacity(64);
         let mut in_flight: VecDeque<InFlightFrame> = VecDeque::new();
         let mut pending_queue: VecDeque<(SysExMsgType, Vec<u8>, bool)> = VecDeque::new();
         let mut fl_connected = false;
@@ -209,10 +209,15 @@ pub fn spawn_live_midi_bridge(
                                 let needs_ack = (frame.flags & FLAG_NEEDS_ACK) != 0;
                                 let is_duplicate = needs_ack
                                     && frame.seq != 0
-                                    && last_rx_reliable_seq == Some(frame.seq);
+                                    && rx_seen_reliable.contains(&frame.seq);
                                 if needs_ack && frame.seq != 0 {
                                     last_rx_seq = frame.seq;
-                                    last_rx_reliable_seq = Some(frame.seq);
+                                    if !is_duplicate {
+                                        if rx_seen_reliable.len() >= 64 {
+                                            rx_seen_reliable.pop_front();
+                                        }
+                                        rx_seen_reliable.push_back(frame.seq);
+                                    }
                                     // Send immediate lightweight ACK frame.
                                     send_ack(&mut out_conn, &mut tx_seq, frame.seq);
                                 }
@@ -253,6 +258,7 @@ pub fn spawn_live_midi_bridge(
                                             );
                                             // Reset sequence tracking on initial connect or FL project reload.
                                             in_flight.clear();
+                                            rx_seen_reliable.clear();
                                             let _ = evt_tx.send(BridgeEvent::FlConnected {
                                                 api_version,
                                                 fl_version,
@@ -354,12 +360,13 @@ pub fn spawn_live_midi_bridge(
                 _ = tick.tick() => {
                     let now = Instant::now();
                     // Retransmit overdue unacked frames.
-                    let mut drop_count = 0usize;
-                    for frame in &mut in_flight {
+                    let mut dropped_any = false;
+                    in_flight.retain_mut(|frame| {
                         if now.duration_since(frame.last_sent) >= RETRANSMIT_INTERVAL {
                             if frame.retries >= MAX_RETRIES {
-                                drop_count += 1;
-                                continue;
+                                warn!(seq = frame.seq, "dropped unacked FL SysEx frame after retries; requesting full resync");
+                                dropped_any = true;
+                                return false;
                             }
                             frame.retries += 1;
                             frame.last_sent = now;
@@ -367,11 +374,10 @@ pub fn spawn_live_midi_bridge(
                                 warn!(%err, seq = frame.seq, "SysEx retransmit send failed");
                             }
                         }
-                    }
-                    for _ in 0..drop_count {
-                        if let Some(dropped) = in_flight.pop_front() {
-                            warn!(seq = dropped.seq, "dropped unacked FL SysEx frame after retries");
-                        }
+                        true
+                    });
+                    if dropped_any && fl_connected {
+                        enqueue_frame(&mut pending_queue, SysExMessage::RequestFullSync, true);
                     }
                     drain_outbound(
                         &mut out_conn,
@@ -520,11 +526,9 @@ fn send_ack(out_conn: &mut MidiOutputConnection, tx_seq: &mut u16, ack_seq: u16)
 }
 
 fn ack_in_flight(in_flight: &mut VecDeque<InFlightFrame>, ack_seq: u16) {
-    if let Some(pos) = in_flight.iter().position(|f| f.seq == ack_seq) {
-        for _ in 0..=pos {
-            in_flight.pop_front();
-        }
-    }
+    // Python acknowledges frames individually, so clear only the exact acked sequence
+    // instead of cumulatively dropping earlier potentially lost frames.
+    in_flight.retain(|f| f.seq != ack_seq);
 }
 
 fn drain_outbound(
@@ -629,5 +633,27 @@ fn open_midi_connections(
             .map_err(|e| MidiBridgeError::Midi(e.to_string()))?;
 
         Ok((in_conn, out_conn))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ack_in_flight_is_selective_and_preserves_earlier_unacked_frames() {
+        let mut q = VecDeque::new();
+        for seq in 1..=3u16 {
+            q.push_back(InFlightFrame {
+                seq,
+                wire: vec![seq as u8],
+                last_sent: Instant::now(),
+                retries: 0,
+            });
+        }
+        // Acking frame 2 while frame 1 was lost must NOT remove frame 1!
+        ack_in_flight(&mut q, 2);
+        let remaining: Vec<u16> = q.iter().map(|f| f.seq).collect();
+        assert_eq!(remaining, vec![1, 3]);
     }
 }

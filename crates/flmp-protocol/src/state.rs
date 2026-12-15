@@ -158,6 +158,7 @@ pub struct HostEngine {
     baton_holder: Option<PeerId>,
     history: VecDeque<StampedOp>,
     undo_stacks: HashMap<PeerId, Vec<UndoEntry>>,
+    active_gestures: HashMap<(PeerId, TargetId), Option<OpValue>>,
 }
 
 impl HostEngine {
@@ -173,6 +174,7 @@ impl HostEngine {
             baton_holder: None,
             history: VecDeque::with_capacity(256),
             undo_stacks: HashMap::new(),
+            active_gestures: HashMap::new(),
         }
     }
 
@@ -225,6 +227,7 @@ impl HostEngine {
             self.baton_holder = None;
         }
         self.undo_stacks.remove(&id);
+        self.active_gestures.retain(|(p, _), _| *p != id);
         self.peers.remove(&id).is_some()
     }
 
@@ -256,6 +259,7 @@ impl HostEngine {
                 actor: host_id,
                 op,
                 timestamp_ms: now_ms,
+                is_undo: false,
             };
             self.mirror.apply_stamped(&stamped);
             out.push(stamped);
@@ -290,9 +294,10 @@ impl HostEngine {
             return Err(RejectReason::LockedByPeer(lease.holder));
         }
 
-        // Update or release lease.
-        if op.gesture_end {
+        // Capture the true pre-drag baseline on the first intermediate sample of a gesture.
+        let gesture_baseline = if op.gesture_end {
             self.leases.remove(&op.target);
+            self.active_gestures.remove(&(actor, op.target))
         } else {
             self.leases.insert(
                 op.target,
@@ -301,14 +306,35 @@ impl HostEngine {
                     expires_ms: now_ms.saturating_add(self.lease_ttl_ms),
                 },
             );
-        }
+            self.active_gestures
+                .entry((actor, op.target))
+                .or_insert_with(|| self.mirror.get(&op.target).cloned());
+            None
+        };
 
-        // Skip redundant identical values (still refreshed/released lease above).
+        // Skip redundant identical values, but still commit the gesture's undo entry when a drag
+        // settles on the same value as its last intermediate tick.
         if self
             .mirror
             .get(&op.target)
             .is_some_and(|cur| cur.approx_eq(&op.value))
         {
+            if let Some(baseline) = gesture_baseline {
+                let changed_from_start = baseline
+                    .as_ref()
+                    .is_none_or(|b| !b.approx_eq(&op.value));
+                if changed_from_start {
+                    let stack = self.undo_stacks.entry(actor).or_default();
+                    if stack.len() >= MAX_UNDO_PER_PEER {
+                        stack.remove(0);
+                    }
+                    stack.push(UndoEntry {
+                        target: op.target,
+                        prev_value: baseline,
+                        committed_rev: self.mirror.rev,
+                    });
+                }
+            }
             return Ok(None);
         }
 
@@ -318,20 +344,27 @@ impl HostEngine {
             actor,
             op: op.clone(),
             timestamp_ms: now_ms,
+            is_undo: false,
         };
         let prev = self.mirror.apply_stamped(&stamped);
 
         // Record per-user compensating undo on discrete edits or settled gestures.
         if op.gesture_end {
-            let stack = self.undo_stacks.entry(actor).or_default();
-            if stack.len() >= MAX_UNDO_PER_PEER {
-                stack.remove(0);
+            let undo_prev = gesture_baseline.unwrap_or(prev);
+            let changed_from_start = undo_prev
+                .as_ref()
+                .is_none_or(|b| !b.approx_eq(&op.value));
+            if changed_from_start {
+                let stack = self.undo_stacks.entry(actor).or_default();
+                if stack.len() >= MAX_UNDO_PER_PEER {
+                    stack.remove(0);
+                }
+                stack.push(UndoEntry {
+                    target: op.target,
+                    prev_value: undo_prev,
+                    committed_rev: rev,
+                });
             }
-            stack.push(UndoEntry {
-                target: op.target,
-                prev_value: prev,
-                committed_rev: rev,
-            });
         }
 
         if self.history.len() >= MAX_HISTORY_OPS {
@@ -403,6 +436,7 @@ impl HostEngine {
                 gesture_end: true,
             },
             timestamp_ms: now_ms,
+            is_undo: true,
         };
         self.mirror.apply_stamped(&stamped);
         if self.history.len() >= MAX_HISTORY_OPS {
@@ -635,5 +669,67 @@ mod tests {
                 by: editor.id,
             }
         );
+    }
+
+    #[test]
+    fn continuous_drag_undo_restores_pre_drag_baseline_and_marks_is_undo() {
+        let host = peer(1, "Host", Role::Host);
+        let editor = peer(2, "Editor", Role::Editor);
+        let mut engine = HostEngine::new("DragUndo", host.clone());
+        engine.add_peer(editor.clone());
+
+        let target = TargetId::MixerVolume { track: 1 };
+        engine.seed_host_state(
+            host.id,
+            vec![LiveOp {
+                target,
+                value: OpValue::F32(0.8),
+                gesture_end: true,
+            }],
+            10,
+        );
+
+        // Editor drags 0.8 -> 0.6 -> 0.4 -> settles on 0.4 (identical to last intermediate).
+        engine
+            .apply_op(
+                editor.id,
+                LiveOp {
+                    target,
+                    value: OpValue::F32(0.6),
+                    gesture_end: false,
+                },
+                20,
+            )
+            .unwrap();
+        engine
+            .apply_op(
+                editor.id,
+                LiveOp {
+                    target,
+                    value: OpValue::F32(0.4),
+                    gesture_end: false,
+                },
+                30,
+            )
+            .unwrap();
+        let settled = engine
+            .apply_op(
+                editor.id,
+                LiveOp {
+                    target,
+                    value: OpValue::F32(0.4),
+                    gesture_end: true,
+                },
+                40,
+            )
+            .unwrap();
+        assert!(settled.is_none());
+
+        // Undo MUST restore the true pre-drag 0.8 (not 0.4 or NothingToUndo) with is_undo=true.
+        let UndoResult::Applied(u) = engine.undo(editor.id, 50) else {
+            panic!("expected drag undo applied");
+        };
+        assert!(u.is_undo);
+        assert_eq!(u.op.value, OpValue::F32(0.8));
     }
 }

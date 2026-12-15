@@ -22,6 +22,8 @@ pub const DEFAULT_SCRIPT_MENU_DOWNS: u8 = 2;
 struct NoteScriptRequest {
     id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    source_ppq: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<Vec<serde_json::Value>>,
 }
 
@@ -83,6 +85,7 @@ pub fn write_note_request(
     piano_roll_scripts_dir: &Path,
     request_id: u32,
     replacement: Option<&[NoteItem]>,
+    source_ppq: Option<u16>,
 ) -> Result<(), MidiBridgeError> {
     if let Some(items) = replacement
         && (items.len() > flmp_protocol::MAX_NOTES_PER_BATCH
@@ -95,6 +98,7 @@ pub fn write_note_request(
     let _ = std::fs::remove_file(piano_roll_scripts_dir.join("flmp_reply.json"));
     let req = NoteScriptRequest {
         id: request_id.to_string(),
+        source_ppq: source_ppq.filter(|&p| p > 0),
         notes: replacement.map(|items| items.iter().map(note_to_row).collect()),
     };
     let json = serde_json::to_string(&req).map_err(|e| MidiBridgeError::Setup(e.to_string()))?;
@@ -164,6 +168,7 @@ pub async fn run_note_sync_roundtrip(
         pattern,
         channel,
         replacement,
+        None,
         timeout,
     )
     .await
@@ -177,10 +182,11 @@ pub async fn run_note_sync_with_sender(
     pattern: u16,
     channel: u16,
     replacement: Option<&[NoteItem]>,
+    source_ppq: Option<u16>,
     timeout: Duration,
 ) -> Result<Option<NoteBatch>, MidiBridgeError> {
     let request_id = NEXT_NOTE_REQ_ID.fetch_add(1, Ordering::Relaxed);
-    write_note_request(piano_roll_scripts_dir, request_id, replacement)?;
+    write_note_request(piano_roll_scripts_dir, request_id, replacement, source_ppq)?;
     let _ = cmd_tx.send(BridgeCommand::TriggerNoteSync {
         request_id,
         pattern,

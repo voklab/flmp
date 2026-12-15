@@ -183,6 +183,7 @@ mod tests {
                     gesture_end: true,
                 },
                 timestamp_ms: i * 100,
+                is_undo: false,
             });
         }
         assert_eq!(j.flush_if_dirty(true).unwrap(), 3);

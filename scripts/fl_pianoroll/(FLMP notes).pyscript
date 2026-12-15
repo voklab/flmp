@@ -70,6 +70,11 @@ if isinstance(request, dict) and request.get("id"):
     try:
         replacement = request.get("notes")
         if replacement is not None:
+            # Rescale note ticks cleanly if source project PPQ differs from local FL PPQ.
+            local_ppq = int(flp.score.PPQ) if getattr(flp.score, "PPQ", 0) else 96
+            raw_src_ppq = request.get("source_ppq")
+            src_ppq = int(raw_src_ppq) if isinstance(raw_src_ppq, (int, float)) and raw_src_ppq > 0 else local_ppq
+
             # Build and validate every Note object BEFORE clearing existing pattern notes,
             # so any malformed row aborts safely without touching the producer's melody.
             built_notes = []
@@ -86,14 +91,18 @@ if isinstance(request, dict) and request.get("id"):
                         fv = float(value)
                         if not math.isfinite(fv):
                             raise ValueError(f"non-finite int field {field}")
-                        setattr(note, field, int(round(fv)))
+                        iv = int(round(fv))
+                        if src_ppq != local_ppq and field in ("time", "length"):
+                            scaled = int(round(iv * local_ppq / src_ppq))
+                            iv = max(1, scaled) if (field == "length" and iv > 0) else scaled
+                        setattr(note, field, iv)
                     elif field in FLOAT_FIELDS:
                         fv = float(value)
                         if not math.isfinite(fv):
                             raise ValueError(f"non-finite float field {field}")
                         setattr(note, field, fv)
                     elif field in BOOL_FIELDS:
-                        setattr(note, field, bool(value))
+                        setattr(note, field, False if field == "selected" else bool(value))
                 built_notes.append(note)
 
             flp.score.clearNotes(True)

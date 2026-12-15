@@ -97,7 +97,8 @@ VAL_TEXT = 3
 
 # Tuning parameters
 MAX_MIXER_TRACKS_SCAN = 128
-MAX_STEPS_SCAN = 64
+MAX_STEPS_SCAN = 128
+RX_RELIABLE_WINDOW = 64
 FLOAT_EPS = 1e-4
 ECHO_SUPPRESS_TTL_S = 0.35
 COALESCE_INTERVAL_S = 0.033
@@ -116,6 +117,8 @@ _last_daemon_rx = 0.0
 _tx_seq = 0
 _last_rx_seq = 0
 _last_rx_reliable_seq = None
+_rx_seen_reliable = []
+_pending_steps = {}  # (pat, ch, step) -> bool (applied when user switches to pat)
 
 # Reliable outbound tracking: seq -> [wire_bytes, last_sent_mono, retries]
 _in_flight = {}
@@ -411,12 +414,25 @@ def _mixer_track_count():
         return 0
 
 
-def _ch_call(fn, *args):
-    """Call a channels.* function with useGlobalIndex=True when supported."""
+def _steps_per_beat():
     try:
-        return fn(*args, True)
-    except TypeError:
-        return fn(*args)
+        if hasattr(general, "getRecPPB") and hasattr(general, "getRecPPQ"):
+            ppb = int(general.getRecPPB())
+            ppq = int(general.getRecPPQ())
+            if ppb > 0 and ppq > 0:
+                return max(1, min(16, ppb // ppq))
+    except Exception:
+        pass
+    return 4
+
+
+def _pattern_count():
+    try:
+        if hasattr(patterns, "patternCount"):
+            return int(patterns.patternCount())
+    except Exception:
+        pass
+    return 999
 
 
 def _read_tempo():
@@ -444,13 +460,22 @@ def _active_focused_plugin():
     """Return (index, slot) if a plugin window is focused (slot=-1 for generator)."""
     try:
         if ui.getFocused(midi.widPluginEffect):
+            for mod in (mixer, ui):
+                if hasattr(mod, "getActiveEffectIndex"):
+                    active = mod.getActiveEffectIndex()
+                    if active is not None and len(active) == 2:
+                        track, slot = int(active[0]), int(active[1])
+                        if plugins.isValid(track, slot):
+                            return (track, slot)
             fid = int(ui.getFocusedFormID())
-            track = (fid >> 6) & 0x1FF
-            slot = fid & 0x3F
-            if plugins.isValid(track, slot):
-                return (track, slot)
+            if fid >= 0:
+                track = (fid >> 22) & 0x1FF
+                slot = (fid >> 16) & 0x3F
+                if plugins.isValid(track, slot):
+                    return (track, slot)
         if ui.getFocused(midi.widPluginGenerator):
-            ch = _selected_channel()
+            fid = int(ui.getFocusedFormID())
+            ch = fid if 0 <= fid < _channel_count() else _selected_channel()
             if plugins.isValid(ch, -1):
                 return (ch, -1)
     except Exception:
@@ -496,14 +521,18 @@ def _observe_local(key, new_val):
         return
     now = time.monotonic()
 
-    # Suppress echo from our own recent remote apply.
+    # Suppress echo from our own recent remote apply unless local user already started moving it.
     sup = _echo_suppress.get(key)
     if sup is not None:
         sup_val, exp = sup
-        if now < exp and _values_approx_eq(sup_val, new_val):
+        if now >= exp:
+            del _echo_suppress[key]
+        elif _values_approx_eq(sup_val, new_val):
             _cache[key] = new_val
             return
-        if now >= exp:
+        else:
+            # Genuine local interaction diverged from the remote value; drop suppression so
+            # returning back to `sup_val` is recorded instead of swallowed as an echo.
             del _echo_suppress[key]
 
     old_val = _cache.get(key)
@@ -561,17 +590,42 @@ def _scan_mixer_track(track):
 
 def _scan_channel(ch):
     try:
-        _observe_local((TAG_CHAN_VOL, ch, 0, 0), float(_ch_call(channels.getChannelVolume, ch)))
-        _observe_local((TAG_CHAN_PAN, ch, 0, 0), float(_ch_call(channels.getChannelPan, ch)))
+        _observe_local((TAG_CHAN_VOL, ch, 0, 0), float(channels.getChannelVolume(ch, 0, True)))
+        _observe_local((TAG_CHAN_PAN, ch, 0, 0), float(channels.getChannelPan(ch, True)))
         if hasattr(channels, "getChannelPitch"):
-            _observe_local((TAG_CHAN_PITCH, ch, 0, 0), float(_ch_call(channels.getChannelPitch, ch)))
-        _observe_local((TAG_CHAN_MUTE, ch, 0, 0), bool(_ch_call(channels.isChannelMuted, ch)))
-        _observe_local((TAG_CHAN_SOLO, ch, 0, 0), bool(_ch_call(channels.isChannelSolo, ch)))
-        _observe_local((TAG_CHAN_TARGET_MIXER, ch, 0, 0), int(_ch_call(channels.getTargetFxTrack, ch)))
-        name = _ch_call(channels.getChannelName, ch)
+            _observe_local((TAG_CHAN_PITCH, ch, 0, 0), float(channels.getChannelPitch(ch, 0, True)))
+        _observe_local((TAG_CHAN_MUTE, ch, 0, 0), bool(channels.isChannelMuted(ch, True)))
+        _observe_local((TAG_CHAN_SOLO, ch, 0, 0), bool(channels.isChannelSolo(ch, True)))
+        _observe_local((TAG_CHAN_TARGET_MIXER, ch, 0, 0), int(channels.getTargetFxTrack(ch, True)))
+        name = channels.getChannelName(ch, True)
         if isinstance(name, str):
             _observe_local((TAG_CHAN_NAME, ch, 0, 0), name)
-        _observe_local((TAG_CHAN_COLOR, ch, 0, 0), int(_ch_call(channels.getChannelColor, ch)))
+        _observe_local((TAG_CHAN_COLOR, ch, 0, 0), int(channels.getChannelColor(ch, True)))
+    except Exception:
+        pass
+
+
+def _apply_pending_steps_for_active_pattern():
+    if not _pending_steps:
+        return
+    try:
+        cur_pat = int(patterns.patternNumber())
+        ch_count = _channel_count()
+        now = time.monotonic()
+        applied = []
+        for (pat, ch, step), val in list(_pending_steps.items()):
+            if pat != cur_pat:
+                continue
+            applied.append((pat, ch, step))
+            if ch >= ch_count:
+                continue
+            key = (TAG_STEP_BIT, pat, ch, step)
+            _cache[key] = val
+            _echo_suppress[key] = (val, now + ECHO_SUPPRESS_TTL_S)
+            if bool(channels.getGridBit(ch, step, True)) != bool(val):
+                channels.setGridBit(ch, step, 1 if val else 0, True)
+        for k in applied:
+            _pending_steps.pop(k, None)
     except Exception:
         pass
 
@@ -585,8 +639,10 @@ def _scan_steps_active_pattern(silent=False):
     Instead, Piano Roll edits schedule `MSG_PIANO_ROLL_DIRTY` so full polyphonic notes sync.
     """
     try:
+        _apply_pending_steps_for_active_pattern()
         pat = int(patterns.patternNumber())
-        step_count = min(int(patterns.getPatternLength(pat)), MAX_STEPS_SCAN)
+        beats = max(1, int(patterns.getPatternLength(pat)))
+        step_count = min(beats * _steps_per_beat(), MAX_STEPS_SCAN)
         ch_count = _channel_count()
         now = time.monotonic()
         pr_focused = _is_piano_roll_focused()
@@ -594,7 +650,7 @@ def _scan_steps_active_pattern(silent=False):
         for ch in range(ch_count):
             ch_changed = False
             for step in range(step_count):
-                bit = bool(_ch_call(channels.getGridBit, ch, step))
+                bit = bool(channels.getGridBit(ch, step, True))
                 key = (TAG_STEP_BIT, pat, ch, step)
                 if silent or pr_focused or in_suppress:
                     old = _cache.get(key)
@@ -696,12 +752,12 @@ def _apply_remote_op(key, val):
         elif tag == TAG_MIXER_SOLO:
             if bool(mixer.isTrackSolo(a)) != bool(val):
                 mixer.soloTrack(a)
-        elif tag == TAG_MIXER_POLARITY and hasattr(mixer, "reverseTrackPolarity"):
+        elif tag == TAG_MIXER_POLARITY and hasattr(mixer, "revTrackPolarity"):
             if bool(mixer.isTrackRevPolarity(a)) != bool(val):
-                mixer.reverseTrackPolarity(a)
+                mixer.revTrackPolarity(a, 1 if val else 0)
         elif tag == TAG_MIXER_SWAP_LR and hasattr(mixer, "swapTrackChannels"):
             if bool(mixer.isTrackSwapChannels(a)) != bool(val):
-                mixer.swapTrackChannels(a)
+                mixer.swapTrackChannels(a, 1 if val else 0)
         elif tag == TAG_MIXER_NAME:
             mixer.setTrackName(a, str(val))
         elif tag == TAG_MIXER_COLOR:
@@ -713,40 +769,37 @@ def _apply_remote_op(key, val):
         elif tag == TAG_MIXER_ROUTE_LEVEL and hasattr(mixer, "setRouteToLevel"):
             mixer.setRouteToLevel(a, b, float(val))
         elif tag == TAG_CHAN_VOL:
-            try:
-                channels.setChannelVolume(a, float(val), midi.PIM_None, True)
-            except TypeError:
-                channels.setChannelVolume(a, float(val))
+            channels.setChannelVolume(a, float(val), midi.PIM_None, True)
         elif tag == TAG_CHAN_PAN:
-            try:
-                channels.setChannelPan(a, float(val), midi.PIM_None, True)
-            except TypeError:
-                channels.setChannelPan(a, float(val))
+            channels.setChannelPan(a, float(val), midi.PIM_None, True)
         elif tag == TAG_CHAN_PITCH and hasattr(channels, "setChannelPitch"):
-            try:
-                channels.setChannelPitch(a, float(val), midi.PIM_None, True)
-            except TypeError:
-                channels.setChannelPitch(a, float(val))
+            channels.setChannelPitch(a, float(val), 0, midi.PIM_None, True)
         elif tag == TAG_CHAN_MUTE:
-            if bool(_ch_call(channels.isChannelMuted, a)) != bool(val):
-                _ch_call(channels.muteChannel, a)
+            if bool(channels.isChannelMuted(a, True)) != bool(val):
+                channels.muteChannel(a, 1 if val else 0, True)
         elif tag == TAG_CHAN_SOLO:
-            if bool(_ch_call(channels.isChannelSolo, a)) != bool(val):
-                _ch_call(channels.soloChannel, a)
+            if bool(channels.isChannelSolo(a, True)) != bool(val):
+                try:
+                    channels.soloChannel(a, 1 if val else 0, True)
+                except TypeError:
+                    channels.soloChannel(a, True)
         elif tag == TAG_CHAN_TARGET_MIXER:
-            _ch_call(channels.setTargetFxTrack, a, int(val))
+            channels.setTargetFxTrack(a, int(val), True)
         elif tag == TAG_CHAN_NAME:
-            _ch_call(channels.setChannelName, a, str(val))
+            channels.setChannelName(a, str(val), True)
         elif tag == TAG_CHAN_COLOR:
-            _ch_call(channels.setChannelColor, a, int(val))
+            channels.setChannelColor(a, int(val), True)
         elif tag == TAG_STEP_BIT:
             cur_pat = int(patterns.patternNumber())
             if cur_pat != a:
-                patterns.jumpToPattern(a)
-            # Only write when the grid bit actually differs — re-setting `1` on a step that
-            # already holds a pitched Piano Roll note would overwrite its pitch to middle C!
-            if bool(_ch_call(channels.getGridBit, b, c)) != bool(val):
-                _ch_call(channels.setGridBit, b, c, 1 if val else 0)
+                # Never hijack the producer's active pattern; defer until they switch to pattern `a`.
+                _pending_steps[(a, b, c)] = bool(val)
+            else:
+                _pending_steps.pop((a, b, c), None)
+                # Only write when the grid bit actually differs — re-setting `1` on a step that
+                # already holds a pitched Piano Roll note would overwrite its pitch to middle C!
+                if bool(channels.getGridBit(b, c, True)) != bool(val):
+                    channels.setGridBit(b, c, 1 if val else 0, True)
         elif tag == TAG_PLUGIN_PARAM:
             slot = b - 0x10000 if b >= 0x8000 else b
             if plugins.isValid(a, slot):
@@ -819,10 +872,16 @@ def _step_note_trigger(now):
         try:
             pat = _note_trigger["pattern"]
             ch = _note_trigger["channel"]
-            if pat > 0 and int(patterns.patternNumber()) != pat:
+            # Safety gate: never open Piano Roll or trigger clearNotes() if target channel/pattern doesn't exist.
+            if ch < 0 or ch >= _channel_count() or pat <= 0 or pat > _pattern_count():
+                _note_trigger = None
+                return
+            if int(patterns.patternNumber()) != pat:
                 patterns.jumpToPattern(pat)
-            if ch < _channel_count():
-                _ch_call(channels.selectOneChannel, ch)
+            channels.selectOneChannel(ch, True)
+            if int(patterns.patternNumber()) != pat or _selected_channel() != ch:
+                _note_trigger = None
+                return
             ui.showWindow(midi.widPianoRoll)
             ui.setFocused(midi.widPianoRoll)
             transport.globalTransport(midi.FPT_Menu, 1)
@@ -878,10 +937,16 @@ def _retransmit_in_flight(now):
 # ---- FL Studio MIDI Scripting Callbacks ----
 def OnInit():
     global _daemon_connected, _deferred_tempo, _note_sync_suppress_until
+    global _last_rx_seq, _last_rx_reliable_seq, _note_trigger
     _cache.clear()
     _echo_suppress.clear()
     _in_flight.clear()
     _piano_roll_dirty.clear()
+    _pending_steps.clear()
+    _rx_seen_reliable.clear()
+    _last_rx_seq = 0
+    _last_rx_reliable_seq = None
+    _note_trigger = None
     _deferred_tempo = None
     _note_sync_suppress_until = 0.0
     _daemon_connected = False
@@ -914,10 +979,14 @@ def OnSysEx(event):
         del _in_flight[ack]
 
     needs_ack = bool(flags & FLAG_NEEDS_ACK)
-    is_dup = needs_ack and seq != 0 and _last_rx_reliable_seq == seq
+    is_dup = needs_ack and seq != 0 and seq in _rx_seen_reliable
     if needs_ack and seq != 0:
         _last_rx_seq = seq
         _last_rx_reliable_seq = seq
+        if not is_dup:
+            _rx_seen_reliable.append(seq)
+            if len(_rx_seen_reliable) > RX_RELIABLE_WINDOW:
+                del _rx_seen_reliable[0]
         _send_ack(seq)
     if is_dup:
         return
@@ -998,6 +1067,7 @@ def OnRefresh(flags):
                 pass
         _dirty_tempo = True
     if flags & (midi.HW_Dirty_ChannelRack | midi.HW_ChannelEvent | midi.HW_Dirty_Patterns):
+        _apply_pending_steps_for_active_pattern()
         now_r = time.monotonic()
         pr_focused = _is_piano_roll_focused()
         dirty_ch_snapshot = list(_dirty_channels)
@@ -1034,6 +1104,7 @@ def OnProjectLoad(status):
     if status == midi.PL_LoadOk and _daemon_connected:
         _cache.clear()
         _echo_suppress.clear()
+        _pending_steps.clear()
         _send_hello()
 
 

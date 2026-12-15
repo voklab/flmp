@@ -77,12 +77,14 @@ struct JoinWorkerOutcome {
 
 enum NoteWorkerOutcome {
     ReadLocal {
+        session_gen: u64,
         pattern: u16,
         channel: u16,
         manual: bool,
         result: Result<Option<NoteBatch>, String>,
     },
     AppliedPending {
+        session_gen: u64,
         manual: bool,
         applied: Vec<((u16, u16), Vec<NoteItem>)>,
         poisoned: Vec<(u16, u16)>,
@@ -126,6 +128,7 @@ pub struct SessionView {
     pub prefs: UserPrefs,
     pub active_project_path: Option<PathBuf>,
     pub active_session_id: Option<String>,
+    pub awaiting_project_load: bool,
     pub session_online: HashMap<String, SessionOnlineState>,
     pub probing_sessions: bool,
     pub update_state: UpdateState,
@@ -164,6 +167,7 @@ impl Default for SessionView {
             prefs: UserPrefs::default(),
             active_project_path: None,
             active_session_id: None,
+            awaiting_project_load: false,
             session_online: HashMap::new(),
             probing_sessions: false,
             update_state: UpdateState::default(),
@@ -234,6 +238,7 @@ pub enum UiAction {
         mock_fl: bool,
     },
     Disconnect,
+    ArmLiveSyncOnCurrentProject,
     UndoMyEdit,
     CommitCheckpoint {
         flp_path: PathBuf,
@@ -395,8 +400,10 @@ async fn run_controller_loop(
     let mut bridge: Option<BridgeHandle> = try_open_ambient_live_bridge(&daemon_port, &fl_port);
     let mut bridge_is_mock = false;
     let mut host_seeded = false;
-    let mut client_pending_initial: Option<Vec<flmp_protocol::LiveOp>> = None;
-    let mut preview_seq: u32 = 0;
+    let mut live_sync_armed = false;
+    let mut fl_version_supported = true;
+    let mut auto_save_hold_until = Instant::now();
+    let active_session_gen = Arc::new(std::sync::atomic::AtomicU64::new(1));
     let mut next_ckpt_rev: u64 = 1;
     let mut tracked_manifests: HashMap<[u8; 32], AssetManifest> = HashMap::new();
     let mut local_offered_chunks: HashSet<[u8; 32]> = HashSet::new();
@@ -860,7 +867,9 @@ async fn run_controller_loop(
                         let journal_path = resume_ref
                             .and_then(|s| s.journal_path.clone())
                             .unwrap_or_else(|| {
-                                let unique = format!("{}_{}", now_unix_s(), preview_seq);
+                                let gen_id = active_session_gen
+                                    .load(std::sync::atomic::Ordering::Relaxed);
+                                let unique = format!("{}_{}", now_unix_s(), gen_id);
                                 session_journal_path("host", &unique)
                             });
                         let internet_on = !matches!(net_mode, NetMode::LocalOnly);
@@ -898,11 +907,19 @@ async fn run_controller_loop(
                             Ok(host) => {
                                 join_in_flight = false;
                                 active_join_gen = active_join_gen.wrapping_add(1);
+                                active_session_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                live_sync_armed = true;
+                                auto_save_hold_until = Instant::now();
                                 tracked_manifests.clear();
                                 local_offered_chunks.clear();
                                 last_synced_notes.clear();
                                 last_shared_flp_hash = None;
                                 last_seen_flp_mtime = None;
+                                let missing_resumed_project = resume_ref
+                                    .as_ref()
+                                    .and_then(|s| s.project_path.as_ref())
+                                    .is_some_and(|p| !p.is_file())
+                                    && project_path.is_none();
                                 // Stage attached `.flp` project immediately so any joining
                                 // collaborator receives it automatically.
                                 if let Some(flp) = project_path.as_ref().filter(|p| p.is_file()) {
@@ -959,6 +976,10 @@ async fn run_controller_loop(
                                     v.last_journal_path = Some(journal_path.clone());
                                     v.active_project_path = project_path.clone();
                                     v.active_session_id = Some(session_id.clone());
+                                    v.awaiting_project_load = false;
+                                    v.quarantined_checkpoints.clear();
+                                    v.pending_notes.clear();
+                                    v.assets.clear();
                                     v.prefs.set_project(project_path.clone());
                                     v.prefs.upsert_session(CachedSession {
                                         id: session_id,
@@ -973,7 +994,14 @@ async fn run_controller_loop(
                                         last_active_unix_s: now_unix_s(),
                                     });
                                     v.prefs.save(&data_root);
-                                    v.error_banner = None;
+                                    v.error_banner = if missing_resumed_project {
+                                        Some(
+                                            "Previous project file was moved or deleted — relink it before sharing."
+                                                .into(),
+                                        )
+                                    } else {
+                                        None
+                                    };
                                     v.status_banner = None;
                                     v.push_log("Session live — copy an invite link to add collaborators.");
                                     (v.fl_connected, v.prefs.fl_studio_path.clone())
@@ -1125,6 +1153,8 @@ async fn run_controller_loop(
                     UiAction::Disconnect => {
                         join_in_flight = false;
                         active_join_gen = active_join_gen.wrapping_add(1);
+                        active_session_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        live_sync_armed = false;
                         shutdown_net_only(&mut active_net).await;
                         ckpt_store.clear_quarantine();
                         tracked_manifests.clear();
@@ -1147,6 +1177,7 @@ async fn run_controller_loop(
                             v.peers.clear();
                             v.baton_holder = None;
                             v.active_session_id = None;
+                            v.awaiting_project_load = false;
                             v.quarantined_checkpoints.clear();
                             v.pending_notes.clear();
                             v.assets.clear();
@@ -1156,6 +1187,20 @@ async fn run_controller_loop(
                         }
                         spawn_session_probes(&view, &repaint);
                         repaint();
+                    }
+                    UiAction::ArmLiveSyncOnCurrentProject => {
+                        if matches!(active_net, ActiveNet::Client(_)) && !live_sync_armed {
+                            live_sync_armed = true;
+                            {
+                                let mut v = view.lock().unwrap();
+                                v.awaiting_project_load = false;
+                                v.push_log("Live sync enabled for currently open FL project.");
+                            }
+                            if let ActiveNet::Client(c) = &active_net {
+                                let _ = c.cmd_tx.send(ClientCommand::RequestSnapshot);
+                            }
+                            repaint();
+                        }
                     }
                     UiAction::UndoMyEdit => {
                         match &active_net {
@@ -1332,6 +1377,13 @@ async fn run_controller_loop(
                                         v.prefs.fl_studio_path.clone()
                                     };
                                     if open_in_fl {
+                                        live_sync_armed = true;
+                                        auto_save_hold_until =
+                                            Instant::now() + Duration::from_secs(6);
+                                        view.lock().unwrap().awaiting_project_load = false;
+                                        if let ActiveNet::Client(c) = &active_net {
+                                            let _ = c.cmd_tx.send(ClientCommand::RequestSnapshot);
+                                        }
                                         let saved_c = saved.clone();
                                         let view_c = view.clone();
                                         let repaint_c = repaint.clone();
@@ -1369,7 +1421,13 @@ async fn run_controller_loop(
                                 && c.quarantined.hash == expected_hash
                         }) {
                             let item = v.quarantined_checkpoints.remove(pos);
-                            ckpt_store.dismiss_quarantined(&item.quarantined);
+                            let still_referenced = v
+                                .quarantined_checkpoints
+                                .iter()
+                                .any(|c| c.quarantined.hash == item.quarantined.hash);
+                            if !still_referenced {
+                                ckpt_store.dismiss_quarantined(&item.quarantined);
+                            }
                             v.push_log("Dismissed incoming project version.");
                         }
                         repaint();
@@ -1397,8 +1455,15 @@ async fn run_controller_loop(
                             let pr_dir_c = pr_dir.clone();
                             let lock = note_sync_lock.clone();
                             let done_tx = note_done_tx.clone();
+                            let worker_gen =
+                                active_session_gen.load(std::sync::atomic::Ordering::Relaxed);
+                            let gen_ref = active_session_gen.clone();
                             tokio::spawn(async move {
                                 let _guard = lock.lock().await;
+                                if gen_ref.load(std::sync::atomic::Ordering::Relaxed) != worker_gen
+                                {
+                                    return;
+                                }
                                 let res = focus_and_run_note_sync_tx(
                                     &cmd_tx,
                                     fl_path.as_deref(),
@@ -1406,9 +1471,11 @@ async fn run_controller_loop(
                                     pat,
                                     ch,
                                     None,
+                                    None,
                                 )
                                 .await;
                                 let _ = done_tx.send(NoteWorkerOutcome::ReadLocal {
+                                    session_gen: worker_gen,
                                     pattern: pat,
                                     channel: ch,
                                     manual: true,
@@ -1436,11 +1503,19 @@ async fn run_controller_loop(
                                 let pr_dir_c = pr_dir.clone();
                                 let lock = note_sync_lock.clone();
                                 let done_tx = note_done_tx.clone();
+                                let worker_gen =
+                                    active_session_gen.load(std::sync::atomic::Ordering::Relaxed);
+                                let gen_ref = active_session_gen.clone();
                                 tokio::spawn(async move {
                                     let _guard = lock.lock().await;
                                     let mut applied = Vec::new();
                                     let mut poisoned = Vec::new();
                                     for (idx, (key, batch)) in pending.into_iter().enumerate() {
+                                        if gen_ref.load(std::sync::atomic::Ordering::Relaxed)
+                                            != worker_gen
+                                        {
+                                            return;
+                                        }
                                         let res = if idx == 0 {
                                             focus_and_run_note_sync_tx(
                                                 &cmd_tx,
@@ -1449,6 +1524,7 @@ async fn run_controller_loop(
                                                 batch.pattern,
                                                 batch.channel,
                                                 Some(&batch.notes),
+                                                Some(batch.ppq),
                                             )
                                             .await
                                         } else {
@@ -1458,6 +1534,7 @@ async fn run_controller_loop(
                                                 batch.pattern,
                                                 batch.channel,
                                                 Some(&batch.notes),
+                                                Some(batch.ppq),
                                                 Duration::from_millis(1800),
                                             )
                                             .await
@@ -1469,6 +1546,7 @@ async fn run_controller_loop(
                                         }
                                     }
                                     let _ = done_tx.send(NoteWorkerOutcome::AppliedPending {
+                                        session_gen: worker_gen,
                                         manual: true,
                                         applied,
                                         poisoned,
@@ -1528,6 +1606,7 @@ async fn run_controller_loop(
                     BridgeEvent::FlConnected { api_version, fl_version, channel_count, mixer_track_count } => {
                         last_synced_notes.clear();
                         let supported = is_fl_version_supported(&fl_version);
+                        fl_version_supported = supported;
                         {
                             let mut v = view.lock().unwrap();
                             v.fl_connected = true;
@@ -1551,14 +1630,10 @@ async fn run_controller_loop(
                         {
                             match &active_net {
                                 ActiveNet::Host(_) => b.request_full_sync(),
-                                ActiveNet::Client(c) => {
-                                    if let Some(init) = client_pending_initial.take() {
-                                        b.apply_ops(init);
-                                    } else {
-                                        let _ = c.cmd_tx.send(ClientCommand::RequestSnapshot);
-                                    }
+                                ActiveNet::Client(c) if live_sync_armed => {
+                                    let _ = c.cmd_tx.send(ClientCommand::RequestSnapshot);
                                 }
-                                ActiveNet::None => {}
+                                ActiveNet::Client(_) | ActiveNet::None => {}
                             }
                         }
                         repaint();
@@ -1570,36 +1645,21 @@ async fn run_controller_loop(
                         repaint();
                     }
                     BridgeEvent::LocalOps(ops) => {
+                        if !fl_version_supported || !live_sync_armed {
+                            continue;
+                        }
                         match &active_net {
                             ActiveNet::Host(h) => {
                                 if !host_seeded {
                                     host_seeded = true;
                                     let _ = h.cmd_tx.send(HostCommand::SeedState(ops));
-                                } else {
-                                    let mut rel = Vec::new();
-                                    for op in ops {
-                                        if !op.gesture_end && op.target.is_continuous() {
-                                            preview_seq = preview_seq.wrapping_add(1);
-                                            let _ = h.cmd_tx.send(HostCommand::LocalPreview { seq: preview_seq, op: op.clone() });
-                                        }
-                                        rel.push(op);
-                                    }
-                                    if !rel.is_empty() {
-                                        let _ = h.cmd_tx.send(HostCommand::LocalOps(rel));
-                                    }
+                                } else if !ops.is_empty() {
+                                    let _ = h.cmd_tx.send(HostCommand::LocalOps(ops));
                                 }
                             }
                             ActiveNet::Client(c) => {
-                                let mut rel = Vec::new();
-                                for op in ops {
-                                    if !op.gesture_end && op.target.is_continuous() {
-                                        preview_seq = preview_seq.wrapping_add(1);
-                                        let _ = c.cmd_tx.send(ClientCommand::SendPreview { seq: preview_seq, op: op.clone() });
-                                    }
-                                    rel.push(op);
-                                }
-                                if !rel.is_empty() {
-                                    let _ = c.cmd_tx.send(ClientCommand::ProposeOps(rel));
+                                if !ops.is_empty() {
+                                    let _ = c.cmd_tx.send(ClientCommand::ProposeOps(ops));
                                 }
                             }
                             ActiveNet::None => {}
@@ -1632,7 +1692,10 @@ async fn run_controller_loop(
                         }
                         // If remote Piano Roll notes arrived while FL Studio wasn't focused, apply
                         // them in the background (with cooldown) once FL reports an active window.
-                        if focused_window >= 0
+                        if !matches!(active_net, ActiveNet::None)
+                            && live_sync_armed
+                            && fl_version_supported
+                            && focused_window >= 0
                             && last_presence_retry_at.elapsed() >= Duration::from_secs(3)
                             && let Some(b) = &bridge
                             && let Ok(guard) = note_sync_lock.clone().try_lock_owned()
@@ -1651,17 +1714,26 @@ async fn run_controller_loop(
                                 let cmd_tx = b.cmd_tx.clone();
                                 let pr_dir_c = pr_dir.clone();
                                 let done_tx = note_done_tx.clone();
+                                let worker_gen =
+                                    active_session_gen.load(std::sync::atomic::Ordering::Relaxed);
+                                let gen_ref = active_session_gen.clone();
                                 tokio::spawn(async move {
                                     let _guard = guard;
                                     let mut applied = Vec::new();
                                     let mut poisoned = Vec::new();
                                     for (key, batch) in queued {
+                                        if gen_ref.load(std::sync::atomic::Ordering::Relaxed)
+                                            != worker_gen
+                                        {
+                                            return;
+                                        }
                                         match run_note_sync_with_sender(
                                             &cmd_tx,
                                             &pr_dir_c,
                                             batch.pattern,
                                             batch.channel,
                                             Some(&batch.notes),
+                                            Some(batch.ppq),
                                             Duration::from_millis(1200),
                                         )
                                         .await
@@ -1673,6 +1745,7 @@ async fn run_controller_loop(
                                     }
                                     if !applied.is_empty() || !poisoned.is_empty() {
                                         let _ = done_tx.send(NoteWorkerOutcome::AppliedPending {
+                                            session_gen: worker_gen,
                                             manual: false,
                                             applied,
                                             poisoned,
@@ -1684,6 +1757,8 @@ async fn run_controller_loop(
                     }
                     BridgeEvent::LocalPianoRollDirty { pattern, channel } => {
                         let can_auto_sync = !matches!(active_net, ActiveNet::None)
+                            && live_sync_armed
+                            && fl_version_supported
                             && view.lock().unwrap().can_edit()
                             && Instant::now() >= auto_note_suppress_until;
                         if can_auto_sync
@@ -1694,6 +1769,9 @@ async fn run_controller_loop(
                             let cmd_tx = b.cmd_tx.clone();
                             let pr_dir_c = pr_dir.clone();
                             let done_tx = note_done_tx.clone();
+                            let worker_gen =
+                                active_session_gen.load(std::sync::atomic::Ordering::Relaxed);
+                            let gen_ref = active_session_gen.clone();
                             tokio::spawn(async move {
                                 let _guard = guard;
                                 let wait_start = Instant::now();
@@ -1702,6 +1780,10 @@ async fn run_controller_loop(
                                 {
                                     tokio::time::sleep(Duration::from_millis(50)).await;
                                 }
+                                if gen_ref.load(std::sync::atomic::Ordering::Relaxed) != worker_gen
+                                {
+                                    return;
+                                }
                                 if !is_mouse_button_down() {
                                     let res = run_note_sync_with_sender(
                                         &cmd_tx,
@@ -1709,10 +1791,12 @@ async fn run_controller_loop(
                                         pattern,
                                         channel,
                                         None,
+                                        None,
                                         Duration::from_millis(1300),
                                     )
                                     .await;
                                     let _ = done_tx.send(NoteWorkerOutcome::ReadLocal {
+                                        session_gen: worker_gen,
                                         pattern,
                                         channel,
                                         manual: false,
@@ -1765,15 +1849,21 @@ async fn run_controller_loop(
                     HostEvent::NotesCommitted { actor, batch, .. } => {
                         let my_id = view.lock().unwrap().my_peer_id;
                         if Some(actor) != my_id {
-                            last_synced_notes
-                                .insert((batch.pattern, batch.channel), batch.notes.clone());
+                            last_synced_notes.insert(
+                                (batch.pattern, batch.channel),
+                                normalize_notes_for_diff(&batch.notes),
+                            );
                             auto_note_suppress_until =
                                 Instant::now() + Duration::from_millis(1600);
+                            let worker_gen =
+                                active_session_gen.load(std::sync::atomic::Ordering::Relaxed);
                             spawn_incoming_note_apply(
                                 &view,
                                 &bridge,
                                 &pr_dir,
                                 &note_sync_lock,
+                                &active_session_gen,
+                                worker_gen,
                                 &repaint,
                                 actor,
                                 batch,
@@ -1839,10 +1929,14 @@ async fn run_controller_loop(
                         repaint();
                     }
                     ClientEvent::ApplyToLocalFl(ops) => {
-                        if let Some(b) = &bridge { b.apply_ops(ops); }
+                        if live_sync_armed && fl_version_supported && let Some(b) = &bridge {
+                            b.apply_ops(ops);
+                        }
                     }
                     ClientEvent::RemotePreview { op, .. } => {
-                        if let Some(b) = &bridge { b.apply_ops(vec![op]); }
+                        if live_sync_armed && fl_version_supported && let Some(b) = &bridge {
+                            b.apply_ops(vec![op]);
+                        }
                     }
                     ClientEvent::RemotePresence(pres) => {
                         if let Some(b) = &bridge {
@@ -1861,19 +1955,36 @@ async fn run_controller_loop(
                     ClientEvent::NotesCommitted { actor, batch, .. } => {
                         let my_id = view.lock().unwrap().my_peer_id;
                         if Some(actor) != my_id {
-                            last_synced_notes
-                                .insert((batch.pattern, batch.channel), batch.notes.clone());
-                            auto_note_suppress_until =
-                                Instant::now() + Duration::from_millis(1600);
-                            spawn_incoming_note_apply(
-                                &view,
-                                &bridge,
-                                &pr_dir,
-                                &note_sync_lock,
-                                &repaint,
-                                actor,
-                                batch,
+                            last_synced_notes.insert(
+                                (batch.pattern, batch.channel),
+                                normalize_notes_for_diff(&batch.notes),
                             );
+                            if !live_sync_armed || !fl_version_supported {
+                                let key = (batch.pattern, batch.channel);
+                                let mut v = view.lock().unwrap();
+                                if v.pending_notes.len() < MAX_PENDING_NOTE_PATTERNS
+                                    || v.pending_notes.contains_key(&key)
+                                {
+                                    v.pending_notes.insert(key, batch);
+                                }
+                                repaint();
+                            } else {
+                                auto_note_suppress_until =
+                                    Instant::now() + Duration::from_millis(1600);
+                                let worker_gen =
+                                    active_session_gen.load(std::sync::atomic::Ordering::Relaxed);
+                                spawn_incoming_note_apply(
+                                    &view,
+                                    &bridge,
+                                    &pr_dir,
+                                    &note_sync_lock,
+                                    &active_session_gen,
+                                    worker_gen,
+                                    &repaint,
+                                    actor,
+                                    batch,
+                                );
+                            }
                         }
                     }
                     ClientEvent::CheckpointReceived {
@@ -1924,6 +2035,14 @@ async fn run_controller_loop(
                     }
                     ClientEvent::Disconnected(_) => {
                         active_net = ActiveNet::None;
+                        active_session_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        live_sync_armed = false;
+                        ckpt_store.clear_quarantine();
+                        tracked_manifests.clear();
+                        local_offered_chunks.clear();
+                        last_synced_notes.clear();
+                        last_shared_flp_hash = None;
+                        last_seen_flp_mtime = None;
                         restore_ambient_live_bridge(
                             &mut bridge,
                             &mut bridge_is_mock,
@@ -1938,6 +2057,11 @@ async fn run_controller_loop(
                             }
                             v.mode = SessionMode::Idle;
                             v.peers.clear();
+                            v.baton_holder = None;
+                            v.awaiting_project_load = false;
+                            v.quarantined_checkpoints.clear();
+                            v.pending_notes.clear();
+                            v.assets.clear();
                             v.error_banner = Some(
                                 "Session ended by host. You can rejoin from Previous Sessions once they come back online.".into(),
                             );
@@ -1950,21 +2074,26 @@ async fn run_controller_loop(
                 }
             }
             Some(note_out) = note_done_rx.recv() => {
+                let cur_gen = active_session_gen.load(std::sync::atomic::Ordering::Relaxed);
                 match note_out {
                     NoteWorkerOutcome::ReadLocal {
+                        session_gen,
                         pattern,
                         channel,
                         manual,
                         result,
                     } => {
+                        if session_gen != cur_gen || matches!(active_net, ActiveNet::None) {
+                            continue;
+                        }
                         match result {
                             Ok(Some(batch)) => {
-                                let changed = last_synced_notes.get(&(pattern, channel))
-                                    != Some(&batch.notes);
+                                let norm = normalize_notes_for_diff(&batch.notes);
+                                let changed =
+                                    last_synced_notes.get(&(pattern, channel)) != Some(&norm);
                                 if manual || changed {
                                     let count = batch.notes.len();
-                                    last_synced_notes
-                                        .insert((pattern, channel), batch.notes.clone());
+                                    last_synced_notes.insert((pattern, channel), norm);
                                     match &active_net {
                                         ActiveNet::Host(h) => {
                                             let _ = h.cmd_tx.send(HostCommand::ProposeNotes(batch));
@@ -2004,12 +2133,16 @@ async fn run_controller_loop(
                         }
                     }
                     NoteWorkerOutcome::AppliedPending {
+                        session_gen,
                         manual,
                         applied,
                         poisoned,
                     } => {
+                        if session_gen != cur_gen || matches!(active_net, ActiveNet::None) {
+                            continue;
+                        }
                         for (key, notes) in &applied {
-                            last_synced_notes.insert(*key, notes.clone());
+                            last_synced_notes.insert(*key, normalize_notes_for_diff(notes));
                         }
                         let mut v = view.lock().unwrap();
                         for (key, _) in &applied {
@@ -2055,8 +2188,9 @@ async fn run_controller_loop(
                             .find(|p| p.role == Role::Host)
                             .map(|p| p.name.clone())
                             .unwrap_or_else(|| "Host".into());
+                        active_session_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let init_ops = client.initial_ops.clone();
-                        let already_fl_connected = {
+                        let (already_fl_connected, has_known_project) = {
                             let mut v = view.lock().unwrap();
                             let prev_proj = v
                                 .prefs
@@ -2065,6 +2199,7 @@ async fn run_controller_loop(
                                 .find(|s| s.id == session_id)
                                 .and_then(|s| s.project_path.clone())
                                 .filter(|p| p.is_file());
+                            let known = prev_proj.is_some();
                             v.mode = SessionMode::Joined {
                                 session_name: client.session_name.clone(),
                             };
@@ -2089,6 +2224,7 @@ async fn run_controller_loop(
                             }
                             v.active_project_path = prev_proj.clone();
                             v.active_session_id = Some(session_id.clone());
+                            v.awaiting_project_load = !(known || bridge_is_mock);
                             v.session_online
                                 .insert(session_id.clone(), SessionOnlineState::Online);
                             v.prefs.upsert_session(CachedSession {
@@ -2107,15 +2243,15 @@ async fn run_controller_loop(
                             v.error_banner = None;
                             v.status_banner = None;
                             v.push_log(format!("Joined \"{}\"", client.session_name));
-                            v.fl_connected
+                            (v.fl_connected, known)
                         };
-                        if already_fl_connected {
-                            if let Some(b) = &bridge {
-                                b.apply_ops(init_ops);
-                            }
-                            client_pending_initial = None;
-                        } else {
-                            client_pending_initial = Some(init_ops);
+                        live_sync_armed = has_known_project || bridge_is_mock;
+                        if live_sync_armed
+                            && already_fl_connected
+                            && fl_version_supported
+                            && let Some(b) = &bridge
+                        {
+                            b.apply_ops(init_ops);
                         }
                         active_net = ActiveNet::Client(client);
                     }
@@ -2159,7 +2295,10 @@ async fn run_controller_loop(
                     }
                 }
                 _ = flp_watch_tick.tick() => {
-                    if !matches!(active_net, ActiveNet::None) {
+                    if !matches!(active_net, ActiveNet::None)
+                        && live_sync_armed
+                        && Instant::now() >= auto_save_hold_until
+                    {
                         let candidate = {
                             let v = view.lock().unwrap();
                             if v.can_edit() && v.pending_notes.is_empty() {
@@ -2409,11 +2548,14 @@ fn refresh_local_status(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_incoming_note_apply(
     view: &Arc<Mutex<SessionView>>,
     bridge: &Option<BridgeHandle>,
     pr_dir: &std::path::Path,
     note_sync_lock: &Arc<tokio::sync::Mutex<()>>,
+    active_session_gen: &Arc<std::sync::atomic::AtomicU64>,
+    worker_gen: u64,
     repaint: &Arc<dyn Fn() + Send + Sync>,
     actor: PeerId,
     batch: NoteBatch,
@@ -2442,10 +2584,14 @@ fn spawn_incoming_note_apply(
     let cmd_tx = b.cmd_tx.clone();
     let pr_dir_c = pr_dir.to_path_buf();
     let lock = note_sync_lock.clone();
+    let gen_ref = active_session_gen.clone();
     let view_c = view.clone();
     let repaint_c = repaint.clone();
     tokio::spawn(async move {
         let _guard = lock.lock().await;
+        if gen_ref.load(std::sync::atomic::Ordering::Relaxed) != worker_gen {
+            return;
+        }
         let outcome = if is_mouse_button_down() {
             Ok(None)
         } else {
@@ -2455,10 +2601,14 @@ fn spawn_incoming_note_apply(
                 batch.pattern,
                 batch.channel,
                 Some(&batch.notes),
+                Some(batch.ppq),
                 Duration::from_millis(1200),
             )
             .await
         };
+        if gen_ref.load(std::sync::atomic::Ordering::Relaxed) != worker_gen {
+            return;
+        }
         let mut v = view_c.lock().unwrap();
         let who = v.peer_name(actor);
         match outcome {
@@ -2527,9 +2677,10 @@ fn handle_incoming_checkpoint(
             let author_name = v.peer_name(author);
             // Deduplicate pending cards strictly by cryptographic `PeerId` (never by display name)
             // so one collaborator cannot overwrite or spoof another's project card.
+            let mut removed = Vec::new();
             v.quarantined_checkpoints.retain(|old| {
                 if old.author_id == author {
-                    ckpt_store.dismiss_quarantined(&old.quarantined);
+                    removed.push(old.quarantined.clone());
                     false
                 } else {
                     true
@@ -2537,7 +2688,16 @@ fn handle_incoming_checkpoint(
             });
             while v.quarantined_checkpoints.len() >= MAX_QUARANTINED_CARDS {
                 let evicted = v.quarantined_checkpoints.remove(0);
-                ckpt_store.dismiss_quarantined(&evicted.quarantined);
+                removed.push(evicted.quarantined);
+            }
+            for old_q in removed {
+                let shared = old_q.hash == q.hash
+                    || v.quarantined_checkpoints
+                        .iter()
+                        .any(|c| c.quarantined.hash == old_q.hash);
+                if !shared {
+                    ckpt_store.dismiss_quarantined(&old_q);
+                }
             }
             v.push_log(format!(
                 "Quarantined checkpoint #{} from {author_name} ({:.1} KiB delta, {} missing plugins)",
@@ -2694,6 +2854,17 @@ fn valid_flp_blake3(path: &Path) -> Option<[u8; 32]> {
     Some(*blake3::hash(&bytes).as_bytes())
 }
 
+fn normalize_notes_for_diff(notes: &[NoteItem]) -> Vec<NoteItem> {
+    notes
+        .iter()
+        .cloned()
+        .map(|mut n| {
+            n.selected = false;
+            n
+        })
+        .collect()
+}
+
 async fn focus_and_run_note_sync_tx(
     cmd_tx: &mpsc::UnboundedSender<flmp_midi::bridge::BridgeCommand>,
     fl_install_path: Option<&Path>,
@@ -2701,6 +2872,7 @@ async fn focus_and_run_note_sync_tx(
     pattern: u16,
     channel: u16,
     replacement: Option<&[NoteItem]>,
+    source_ppq: Option<u16>,
 ) -> Result<Option<NoteBatch>, flmp_midi::MidiBridgeError> {
     let fl_opt = fl_install_path.map(Path::to_path_buf);
     let _ = tokio::task::spawn_blocking(move || focus_fl_studio(fl_opt.as_deref())).await;
@@ -2711,6 +2883,7 @@ async fn focus_and_run_note_sync_tx(
         pattern,
         channel,
         replacement,
+        source_ppq,
         Duration::from_millis(1600),
     )
     .await?
@@ -2725,6 +2898,7 @@ async fn focus_and_run_note_sync_tx(
                 pattern,
                 channel,
                 replacement,
+                source_ppq,
                 Duration::from_millis(1600),
             )
             .await

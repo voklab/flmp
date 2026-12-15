@@ -470,6 +470,8 @@ pub struct StampedOp {
     pub actor: PeerId,
     pub op: LiveOp,
     pub timestamp_ms: u64,
+    #[serde(default)]
+    pub is_undo: bool,
 }
 
 /// Semantic presence update (no raw screen coordinates; uses FL's semantic focus & selection).

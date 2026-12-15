@@ -304,6 +304,10 @@ impl SessionClient {
             let mut client_seq: u32 = 0;
             let mut journal_tick = tokio::time::interval(JOURNAL_FLUSH_INTERVAL);
             let mut mismatch_streak: u8 = 0;
+            let mut last_preview_seq: std::collections::HashMap<(PeerId, TargetId), u32> =
+                std::collections::HashMap::new();
+            let mut settled_target_fence: std::collections::HashMap<TargetId, std::time::Instant> =
+                std::collections::HashMap::new();
 
             loop {
                 tokio::select! {
@@ -458,15 +462,19 @@ impl SessionClient {
                                     continue;
                                 }
                                 let mut to_apply = Vec::new();
+                                let now_commit = std::time::Instant::now();
                                 for stamped in ops {
                                     if !stamped.op.is_valid() {
                                         continue;
                                     }
                                     mirror.apply_stamped(&stamped);
+                                    if stamped.op.gesture_end {
+                                        settled_target_fence.insert(stamped.op.target, now_commit);
+                                    }
                                     if let Some(j) = &mut journal {
                                         j.push(stamped.clone());
                                     }
-                                    if stamped.actor != my_id {
+                                    if stamped.actor != my_id || stamped.is_undo {
                                         to_apply.push(stamped.op);
                                     }
                                 }
@@ -571,12 +579,21 @@ impl SessionClient {
                     }
                     Some(dg) = dg_in_rx.recv() => {
                         match dg {
-                            DatagramMsg::PreviewOp { actor, target, value, .. } => {
+                            DatagramMsg::PreviewOp { seq, actor, target, value } => {
                                 if actor != my_id && target.is_in_bounds() && value.is_valid() {
-                                    let _ = evt_tx.send(ClientEvent::RemotePreview {
-                                        actor,
-                                        op: LiveOp { target, value, gesture_end: false },
-                                    });
+                                    let fenced = settled_target_fence
+                                        .get(&target)
+                                        .is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+                                    let is_newer = last_preview_seq
+                                        .get(&(actor, target))
+                                        .is_none_or(|&prev| (seq.wrapping_sub(prev) as i32) > 0);
+                                    if !fenced && is_newer {
+                                        last_preview_seq.insert((actor, target), seq);
+                                        let _ = evt_tx.send(ClientEvent::RemotePreview {
+                                            actor,
+                                            op: LiveOp { target, value, gesture_end: false },
+                                        });
+                                    }
                                 }
                             }
                             DatagramMsg::Presence(pres) => {

@@ -249,12 +249,12 @@ impl CheckpointStore {
     ) -> Result<QuarantinedCheckpoint, AssetError> {
         let base_bytes = self.load_base_for_delta(delta.base_hash.as_ref())?;
         let flp_bytes = decode_checkpoint_delta(base_bytes.as_deref(), delta)?;
-        let short = hex_short(&delta.new_hash);
+        let full_hex = crate::hex_full(&delta.new_hash);
         let q_path = self
             .root
             .join("quarantine")
-            .join(format!("rev{}_{short}.flp", delta.checkpoint_rev));
-        let tmp = q_path.with_extension("flp.tmp");
+            .join(format!("{full_hex}.flp"));
+        let tmp = q_path.with_extension(format!("flp.{}.tmp", std::process::id()));
         fs::write(&tmp, &flp_bytes)?;
         fs::rename(&tmp, &q_path)?;
         Ok(QuarantinedCheckpoint {
@@ -316,7 +316,7 @@ impl CheckpointStore {
                             bf.write_all(&existing)?;
                             bf.sync_data()?;
                         }
-                        prune_flp_backups(&backup_dir, 10);
+                        prune_flp_backups(&backup_dir, stem, 10);
                     }
                 }
             }
@@ -414,23 +414,54 @@ impl CheckpointStore {
     }
 }
 
-fn prune_flp_backups(dir: &Path, keep: usize) {
+/// Build a non-destructive versioned `.flp` destination path next to `linked_path`
+/// so opening an incoming checkpoint never overwrites the currently open project on disk.
+pub fn versioned_checkpoint_path(linked_path: &Path, checkpoint_rev: u64, hash: &[u8; 32]) -> PathBuf {
+    let parent = linked_path.parent().unwrap_or_else(|| Path::new("."));
+    let raw_stem = linked_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("project");
+    let base_stem = strip_rev_suffix(raw_stem);
+    let short = hex_short(hash);
+    parent.join(format!("{base_stem}_r{checkpoint_rev}_{short}.flp"))
+}
+
+fn strip_rev_suffix(stem: &str) -> &str {
+    // Strip trailing `_r<digits>_<8+ hex>` from previous FLMP versioned saves so names don't grow.
+    if let Some((prefix, hex_part)) = stem.rsplit_once('_')
+        && hex_part.len() >= 8
+        && hex_part.bytes().all(|b| b.is_ascii_hexdigit())
+        && let Some((base, rev_part)) = prefix.rsplit_once("_r")
+        && !base.is_empty()
+        && !rev_part.is_empty()
+        && rev_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return base;
+    }
+    stem
+}
+
+fn prune_flp_backups(dir: &Path, project_stem: &str, keep: usize) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
+    let prefix = format!("{project_stem}_backup_");
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            p.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("flp"))
-                .then(|| {
-                    let m = e
-                        .metadata()
-                        .and_then(|m| m.modified())
-                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                    (m, p)
-                })
+            let fname = p.file_name()?.to_str()?;
+            let is_owned_backup = fname.starts_with(&prefix)
+                && p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("flp"));
+            is_owned_backup.then(|| {
+                let m = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                (m, p)
+            })
         })
         .collect();
     if files.len() > keep {
@@ -491,6 +522,42 @@ mod tests {
         let working = dir.join("peer_working.flp");
         peer_store.approve_quarantined(&q2, Some(&working)).unwrap();
         assert_eq!(fs::read(&working).unwrap(), edited);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_pruning_only_touches_matching_stem_and_versioned_path_does_not_chain() {
+        let dir = std::env::temp_dir().join(format!("flmp_backup_prune_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Create 4 backups for BeatA, 1 backup for BeatB, and 1 unrelated manual file.
+        for i in 0..4 {
+            fs::write(dir.join(format!("BeatA_backup_100{i}_abcd1234.flp")), b"FLhd").unwrap();
+        }
+        let other_backup = dir.join("BeatB_backup_1000_ffff0000.flp");
+        let manual_file = dir.join("ManualSave.flp");
+        fs::write(&other_backup, b"FLhd").unwrap();
+        fs::write(&manual_file, b"FLhd").unwrap();
+
+        prune_flp_backups(&dir, "BeatA", 2);
+
+        let beat_a_left = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("BeatA_backup_"))
+            .count();
+        assert_eq!(beat_a_left, 2);
+        assert!(other_backup.exists(), "must not delete other project's backups");
+        assert!(manual_file.exists(), "must not delete unrelated user .flp files");
+
+        let p1 = versioned_checkpoint_path(Path::new("/tmp/Midnight.flp"), 1, &[0xAB; 32]);
+        let p2 = versioned_checkpoint_path(&p1, 2, &[0xCD; 32]);
+        assert_eq!(
+            p2.file_name().unwrap().to_str().unwrap(),
+            "Midnight_r2_cdcdcdcdcdcd.flp"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
