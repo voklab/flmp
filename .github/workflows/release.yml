@@ -56,7 +56,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: macos-dmg
-          path: dist/macos/FLMP-macos-*
+          path: dist/macos/FLMP-*macos-*
 
   build-windows:
     name: Verify & Package Windows 11 (.zip)
@@ -84,7 +84,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: windows-zip
-          path: dist/windows/FLMP-windows-*
+          path: dist/windows/FLMP-*windows-*
 
   publish-release:
     name: Publish GitHub Release
@@ -103,14 +103,16 @@ jobs:
           RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           VER="${RELEASE_TAG#v}"
-          MAC_SHA="$(awk '{print $1}' release-assets/FLMP-macos-arm64.dmg.sha256)"
-          WIN_SHA="$(awk '{print $1}' release-assets/FLMP-windows-x64.zip.sha256)"
+          MAC_FILE="FLMP-v${VER}-macos-arm64.dmg"
+          WIN_FILE="FLMP-v${VER}-windows-x64.zip"
+          MAC_SHA="$(awk '{print $1}' "release-assets/${MAC_FILE}.sha256")"
+          WIN_SHA="$(awk '{print $1}' "release-assets/${WIN_FILE}.sha256")"
           cat > release-assets/flmp.rb <<EOF
           cask "flmp" do
             version "${VER}"
             sha256 "${MAC_SHA}"
 
-            url "https://github.com/voklab/flmp/releases/download/${RELEASE_TAG}/FLMP-macos-arm64.dmg"
+            url "https://github.com/voklab/flmp/releases/download/${RELEASE_TAG}/${MAC_FILE}"
             name "FLMP (FlowLink MultiPlayer)"
             desc "Real-time peer-to-peer multiplayer collaboration for FL Studio"
             homepage "https://flmp.app"
@@ -129,7 +131,7 @@ jobs:
             "license": "MIT OR Apache-2.0",
             "architecture": {
               "64bit": {
-                "url": "https://github.com/voklab/flmp/releases/download/${RELEASE_TAG}/FLMP-windows-x64.zip",
+                "url": "https://github.com/voklab/flmp/releases/download/${RELEASE_TAG}/${WIN_FILE}",
                 "hash": "${WIN_SHA}",
                 "extract_dir": "FLMP"
               }
@@ -149,14 +151,14 @@ jobs:
           body: |
             ### Download FLMP (FlowLink MultiPlayer)
             Website & quick guide: **https://flmp.app**
-            - **macOS 14+ (Apple Silicon):** Download **`FLMP-macos-arm64.dmg`**, drag **`FLMP`** to **Applications**, and open it *(checksum in `FLMP-macos-arm64.dmg.sha256`; Homebrew Cask in `flmp.rb`)*.
-            - **Windows 11 (25H2+):** Download **`FLMP-windows-x64.zip`**, extract the `FLMP` folder anywhere, and open **`FLMP.exe`** *(checksum in `FLMP-windows-x64.zip.sha256`; Scoop manifest in `flmp.json`)*.
+            - **macOS 14+ (Apple Silicon):** Download **`FLMP-${{ github.event.inputs.tag || github.ref_name }}-macos-arm64.dmg`**, drag **`FLMP`** to **Applications**, and open it *(checksum in `.sha256`; Homebrew Cask in `flmp.rb`)*.
+            - **Windows 11 (25H2+):** Download **`FLMP-${{ github.event.inputs.tag || github.ref_name }}-windows-x64.zip`**, extract the `FLMP` folder anywhere, and open **`FLMP.exe`** *(checksum in `.sha256`; Scoop manifest in `flmp.json`)*.
             - Requires **FL Studio 2026.2 or newer**.
             - *Note:* Community builds are unsigned open-source previews (not yet Authenticode or Apple Developer ID notarized). Verify the `.sha256` checksum from this page if your OS prompts on first launch.
           files: |
-            release-assets/FLMP-macos-*.dmg
-            release-assets/FLMP-macos-*.dmg.sha256
-            release-assets/FLMP-windows-x64.zip
-            release-assets/FLMP-windows-x64.zip.sha256
+            release-assets/FLMP-*macos-*.dmg
+            release-assets/FLMP-*macos-*.dmg.sha256
+            release-assets/FLMP-*windows-x64.zip
+            release-assets/FLMP-*windows-x64.zip.sha256
             release-assets/flmp.rb
             release-assets/flmp.json

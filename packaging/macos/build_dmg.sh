@@ -27,6 +27,13 @@ ARCH="$(uname -m)"
 rm -rf "$APP_DIR" "$STAGE_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$STAGE_DIR"
 
+# Read workspace version directly from Cargo.toml (single source of truth)
+PKG_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+if [[ -z "${PKG_VERSION}" ]]; then
+    echo "Error: Could not read workspace version from Cargo.toml" >&2
+    exit 1
+fi
+
 if [[ "${UNIVERSAL:-0}" == "1" ]]; then
     echo "Building universal binary (aarch64 + x86_64)..."
     cargo build --release --locked --bin flmp --target aarch64-apple-darwin
@@ -35,22 +42,17 @@ if [[ "${UNIVERSAL:-0}" == "1" ]]; then
         target/aarch64-apple-darwin/release/flmp \
         target/x86_64-apple-darwin/release/flmp \
         -output "$APP_DIR/Contents/MacOS/flmp"
-    DMG_NAME="FLMP-macos-universal.dmg"
+    DMG_NAME="FLMP-v${PKG_VERSION}-macos-universal.dmg"
 else
     echo "Building native release binary ($ARCH)..."
     cargo build --release --locked --bin flmp
     cp target/release/flmp "$APP_DIR/Contents/MacOS/flmp"
-    DMG_NAME="FLMP-macos-${ARCH}.dmg"
+    DMG_NAME="FLMP-v${PKG_VERSION}-macos-${ARCH}.dmg"
 fi
 
 chmod +x "$APP_DIR/Contents/MacOS/flmp"
 
 # Stamp CFBundleShortVersionString and CFBundleVersion directly from Cargo.toml workspace version
-PKG_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-if [[ -z "${PKG_VERSION}" ]]; then
-    echo "Error: Could not read workspace version from Cargo.toml" >&2
-    exit 1
-fi
 sed "s/__FLMP_VERSION__/${PKG_VERSION}/g" \
     packaging/macos/Info.plist > "$APP_DIR/Contents/Info.plist"
 

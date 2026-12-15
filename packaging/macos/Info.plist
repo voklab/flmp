@@ -9,7 +9,7 @@
     <key>CFBundleIdentifier</key>
     <string>app.flowlink.flmp</string>
     <key>CFBundleIconFile</key>
-    <string>FLMP</string>
+    <string>FLMP.icns</string>
     <key>CFBundleVersion</key>
     <string>__FLMP_VERSION__</string>
     <key>CFBundleShortVersionString</key>

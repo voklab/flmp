@@ -349,29 +349,55 @@ fn is_safe_github_download_url(raw: &str) -> bool {
             .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '`' | '\\'))
 }
 
+fn asset_matches_suffix(name: &str, suffix: &str) -> bool {
+    // Supports both versioned (`FLMP-v0.3.2-macos-arm64.dmg`) and legacy (`FLMP-macos-arm64.dmg`) names.
+    if name == format!("FLMP-{suffix}") {
+        return true;
+    }
+    let Some(rest) = name.strip_prefix("FLMP-v") else {
+        return false;
+    };
+    let Some(ver) = rest.strip_suffix(&format!("-{suffix}")) else {
+        return false;
+    };
+    !ver.is_empty()
+        && ver
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+}
+
 fn select_platform_release_asset(
     assets: &[serde_json::Value],
     target_os: &str,
     target_arch: &str,
 ) -> Option<(String, String, Option<String>)> {
-    let candidates: &[&str] = match (target_os, target_arch) {
-        ("macos", "aarch64") => &["FLMP-macos-arm64.dmg", "FLMP-macos-universal.dmg"],
-        ("macos", "x86_64") => &["FLMP-macos-x86_64.dmg", "FLMP-macos-universal.dmg"],
-        ("windows", _) => &["FLMP-windows-x64.zip"],
+    let suffixes: &[&str] = match (target_os, target_arch) {
+        ("macos", "aarch64") => &["macos-arm64.dmg", "macos-universal.dmg"],
+        ("macos", "x86_64") => &["macos-x86_64.dmg", "macos-universal.dmg"],
+        ("windows", _) => &["windows-x64.zip"],
         _ => &[],
     };
 
-    for &wanted in candidates {
-        let found = assets.iter().find_map(|a| {
-            let name = a.get("name")?.as_str()?;
-            let url = a.get("browser_download_url")?.as_str()?;
-            if name == wanted && is_safe_github_download_url(url) {
-                Some((name.to_string(), url.to_string()))
-            } else {
-                None
-            }
-        });
-        if let Some((name, url)) = found {
+    for &suffix in suffixes {
+        // Prefer versioned assets (`FLMP-v...-<suffix>`) over legacy unversioned names if both exist.
+        let found = assets
+            .iter()
+            .filter_map(|a| {
+                let name = a.get("name")?.as_str()?;
+                let url = a.get("browser_download_url")?.as_str()?;
+                if asset_matches_suffix(name, suffix) && is_safe_github_download_url(url) {
+                    Some((
+                        name.starts_with("FLMP-v"),
+                        name.to_string(),
+                        url.to_string(),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .max_by_key(|(is_versioned, _, _)| *is_versioned);
+
+        if let Some((_, name, url)) = found {
             let sha_name = format!("{name}.sha256");
             let sha_url = assets.iter().find_map(|a| {
                 let n = a.get("name")?.as_str()?;
@@ -1014,13 +1040,9 @@ fn install_packaged_release(
         }
         let _ = std::fs::remove_dir_all(&staged_old);
 
-        // Best-effort clear quarantine flag so macOS relaunches cleanly.
-        let mut xattr = Command::new("/usr/bin/xattr");
-        xattr
-            .args(["-dr", "com.apple.quarantine"])
-            .arg(&target_app_bundle);
-        configure_silent_command(&mut xattr);
-        let _ = run_with_timeout(&mut xattr, Duration::from_secs(5));
+        // Clear quarantine and refresh LaunchServices/IconServices so macOS immediately picks up
+        // any updated app icon (`FLMP.icns`) and version metadata on relaunch.
+        refresh_macos_app_bundle_icon(&target_app_bundle);
 
         on_stage("Restarting FLMP...");
         Ok(PullOutcome::ReadyToRestart {
@@ -1438,6 +1460,7 @@ fn relaunch_installed_binary(exe_path: &Path, repo_opt: Option<&Path>) -> ! {
                     .arg(&app_bundle)
                     .status();
             }
+            refresh_macos_app_bundle_icon(&app_bundle);
             let _ = Command::new("/bin/sh")
                 .arg("-c")
                 .arg("sleep 0.35 && open \"$1\"")
@@ -1460,6 +1483,29 @@ fn relaunch_installed_binary(exe_path: &Path, repo_opt: Option<&Path>) -> ! {
         .stderr(Stdio::null());
     let _ = relaunch.spawn();
     std::process::exit(0);
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_macos_app_bundle_icon(app_bundle: &Path) {
+    let mut xattr = Command::new("/usr/bin/xattr");
+    xattr.args(["-dr", "com.apple.quarantine"]).arg(app_bundle);
+    configure_silent_command(&mut xattr);
+    let _ = run_with_timeout(&mut xattr, Duration::from_secs(5));
+
+    let mut touch = Command::new("/usr/bin/touch");
+    touch.arg(app_bundle);
+    configure_silent_command(&mut touch);
+    let _ = run_with_timeout(&mut touch, Duration::from_secs(3));
+
+    let lsregister = Path::new(
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+    );
+    if lsregister.is_file() {
+        let mut reg = Command::new(lsregister);
+        reg.arg("-f").arg(app_bundle);
+        configure_silent_command(&mut reg);
+        let _ = run_with_timeout(&mut reg, Duration::from_secs(8));
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1571,34 +1617,51 @@ mod tests {
     fn release_asset_selection_and_sha256_verification_work_and_reject_untrusted_urls() {
         let assets = vec![
             serde_json::json!({
-                "name": "FLMP-macos-arm64.dmg",
-                "browser_download_url": "https://github.com/voklab/flmp/releases/download/v0.3.1/FLMP-macos-arm64.dmg"
+                "name": "FLMP-v0.3.2-macos-arm64.dmg",
+                "browser_download_url": "https://github.com/voklab/flmp/releases/download/v0.3.2/FLMP-v0.3.2-macos-arm64.dmg"
             }),
             serde_json::json!({
-                "name": "FLMP-macos-arm64.dmg.sha256",
-                "browser_download_url": "https://github.com/voklab/flmp/releases/download/v0.3.1/FLMP-macos-arm64.dmg.sha256"
+                "name": "FLMP-v0.3.2-macos-arm64.dmg.sha256",
+                "browser_download_url": "https://github.com/voklab/flmp/releases/download/v0.3.2/FLMP-v0.3.2-macos-arm64.dmg.sha256"
             }),
             serde_json::json!({
-                "name": "FLMP-windows-x64.zip",
-                "browser_download_url": "https://github.com/voklab/flmp/releases/download/v0.3.1/FLMP-windows-x64.zip"
+                "name": "FLMP-v0.3.2-windows-x64.zip",
+                "browser_download_url": "https://github.com/voklab/flmp/releases/download/v0.3.2/FLMP-v0.3.2-windows-x64.zip"
             }),
             serde_json::json!({
-                "name": "FLMP-windows-x64.zip.sha256",
-                "browser_download_url": "https://github.com/voklab/flmp/releases/download/v0.3.1/FLMP-windows-x64.zip.sha256"
+                "name": "FLMP-v0.3.2-windows-x64.zip.sha256",
+                "browser_download_url": "https://github.com/voklab/flmp/releases/download/v0.3.2/FLMP-v0.3.2-windows-x64.zip.sha256"
             }),
         ];
 
         let (mac_name, mac_url, mac_sha) =
             select_platform_release_asset(&assets, "macos", "aarch64").expect("mac arm64 asset");
-        assert_eq!(mac_name, "FLMP-macos-arm64.dmg");
-        assert!(mac_url.ends_with("/FLMP-macos-arm64.dmg"));
-        assert!(mac_sha.unwrap().ends_with("/FLMP-macos-arm64.dmg.sha256"));
+        assert_eq!(mac_name, "FLMP-v0.3.2-macos-arm64.dmg");
+        assert!(mac_url.ends_with("/FLMP-v0.3.2-macos-arm64.dmg"));
+        assert!(
+            mac_sha
+                .unwrap()
+                .ends_with("/FLMP-v0.3.2-macos-arm64.dmg.sha256")
+        );
 
         let (win_name, win_url, win_sha) =
             select_platform_release_asset(&assets, "windows", "x86_64").expect("win x64 asset");
-        assert_eq!(win_name, "FLMP-windows-x64.zip");
-        assert!(win_url.ends_with("/FLMP-windows-x64.zip"));
-        assert!(win_sha.unwrap().ends_with("/FLMP-windows-x64.zip.sha256"));
+        assert_eq!(win_name, "FLMP-v0.3.2-windows-x64.zip");
+        assert!(win_url.ends_with("/FLMP-v0.3.2-windows-x64.zip"));
+        assert!(
+            win_sha
+                .unwrap()
+                .ends_with("/FLMP-v0.3.2-windows-x64.zip.sha256")
+        );
+
+        // Legacy unversioned names must still match as fallback.
+        let legacy = vec![serde_json::json!({
+            "name": "FLMP-macos-arm64.dmg",
+            "browser_download_url": "https://github.com/voklab/flmp/releases/download/v0.3.1/FLMP-macos-arm64.dmg"
+        })];
+        let (leg_name, _, _) =
+            select_platform_release_asset(&legacy, "macos", "aarch64").expect("legacy fallback");
+        assert_eq!(leg_name, "FLMP-macos-arm64.dmg");
 
         // Untrusted download hosts must be rejected.
         let evil = vec![serde_json::json!({

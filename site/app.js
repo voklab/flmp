@@ -4,7 +4,6 @@
   const REPO = "voklab/flmp";
   const FALLBACK_TAG = "Latest";
   const RELEASES_BASE = `https://github.com/${REPO}/releases`;
-  const LATEST_DOWNLOAD_BASE = `${RELEASES_BASE}/latest/download`;
 
   const detected = detectOS();
   const state = {
@@ -16,14 +15,14 @@
       htmlUrl: `${RELEASES_BASE}/latest`,
       macos: {
         name: "FLMP-macos-arm64.dmg",
-        url: `${LATEST_DOWNLOAD_BASE}/FLMP-macos-arm64.dmg`,
-        shaUrl: `${LATEST_DOWNLOAD_BASE}/FLMP-macos-arm64.dmg.sha256`,
+        url: `${RELEASES_BASE}/latest`,
+        shaUrl: `${RELEASES_BASE}/latest`,
         size: null,
       },
       windows: {
         name: "FLMP-windows-x64.zip",
-        url: `${LATEST_DOWNLOAD_BASE}/FLMP-windows-x64.zip`,
-        shaUrl: `${LATEST_DOWNLOAD_BASE}/FLMP-windows-x64.zip.sha256`,
+        url: `${RELEASES_BASE}/latest`,
+        shaUrl: `${RELEASES_BASE}/latest`,
         size: null,
       },
     },

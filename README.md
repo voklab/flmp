@@ -40,8 +40,8 @@
 
 | Platform | How to Install | First-Launch Note (Unsigned Open-Source Preview) |
 | :--- | :--- | :--- |
-| **macOS 14+ (Apple Silicon)** | Download **`FLMP-macos-arm64.dmg`** from [**Releases**](https://github.com/voklab/flmp/releases/latest), drag **FLMP** to **Applications**, and open it *(or install via [Homebrew Cask](packaging/homebrew/flmp.rb))*. | Gatekeeper prompt: click **Done**, open **System Settings -> Privacy & Security -> Open Anyway**, and click **Allow** for Documents & Local Network. |
-| **Windows 11 (25H2+ x64)** | Download **`FLMP-windows-x64.zip`** from [**Releases**](https://github.com/voklab/flmp/releases/latest), right-click -> **Extract All...**, and open **`FLMP.exe`** *(or install via [Scoop](packaging/scoop/flmp.json))*. | SmartScreen prompt: click **More info** -> **Run anyway**. Keep the `.dll` files next to `FLMP.exe`. |
+| **macOS 14+ (Apple Silicon)** | Download **`FLMP-v*-macos-arm64.dmg`** from [**Releases**](https://github.com/voklab/flmp/releases/latest), drag **FLMP** to **Applications**, and open it *(or install via [Homebrew Cask](packaging/homebrew/flmp.rb))*. | Gatekeeper prompt: click **Done**, open **System Settings -> Privacy & Security -> Open Anyway**, and click **Allow** for Documents & Local Network. |
+| **Windows 11 (25H2+ x64)** | Download **`FLMP-v*-windows-x64.zip`** from [**Releases**](https://github.com/voklab/flmp/releases/latest), right-click -> **Extract All...**, and open **`FLMP.exe`** *(or install via [Scoop](packaging/scoop/flmp.json))*. | SmartScreen prompt: click **More info** -> **Run anyway**. Keep the `.dll` files next to `FLMP.exe`. |
 
 **Package manager one-liners:**
 
@@ -55,7 +55,7 @@ curl -fsSLO https://github.com/voklab/flmp/releases/latest/download/flmp.rb && b
 scoop install https://github.com/voklab/flmp/releases/latest/download/flmp.json
 ```
 
-*Every release includes `.sha256` checksum files for verifying downloads (`shasum -a 256 -c FLMP-macos-arm64.dmg.sha256` on macOS, or `Get-FileHash FLMP-windows-x64.zip -Algorithm SHA256` on Windows).*
+*Every release includes `.sha256` checksum files for verifying downloads (`shasum -a 256 -c FLMP-v*-macos-arm64.dmg.sha256` on macOS, or `Get-FileHash FLMP-v*-windows-x64.zip -Algorithm SHA256` on Windows).*
 
 ---
 

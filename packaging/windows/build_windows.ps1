@@ -56,16 +56,24 @@ try {
         }
     }
 
-    $ZipPath = Join-Path $DistDir "FLMP-windows-x64.zip"
+    $CargoToml = Get-Content -LiteralPath (Join-Path $RepoRoot "Cargo.toml") -Raw
+    $VerMatch = [regex]::Match($CargoToml, '(?m)^version\s*=\s*"([^"]+)"')
+    if (-not $VerMatch.Success) {
+        throw "Could not read workspace version from Cargo.toml"
+    }
+    $PkgVersion = $VerMatch.Groups[1].Value
+
+    $ZipName = "FLMP-v$PkgVersion-windows-x64.zip"
+    $ZipPath = Join-Path $DistDir $ZipName
     if (Test-Path -LiteralPath $ZipPath) {
         Remove-Item -Force -LiteralPath $ZipPath
     }
     Compress-Archive -LiteralPath $BundleDir -DestinationPath $ZipPath -Force
 
     $ZipSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipPath).Hash.ToLowerInvariant()
-    Set-Content -NoNewline -Encoding ascii -LiteralPath "$ZipPath.sha256" -Value "$ZipSha  FLMP-windows-x64.zip`n"
+    Set-Content -NoNewline -Encoding ascii -LiteralPath "$ZipPath.sha256" -Value "$ZipSha  $ZipName`n"
 
-    Write-Host "Built: $ZipPath (SHA-256: $ZipSha)"
+    Write-Host "Built: $ZipPath (v$PkgVersion, SHA-256: $ZipSha)"
 } finally {
     Pop-Location
 }
