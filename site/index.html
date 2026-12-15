@@ -36,6 +36,30 @@
   <script src="app.js" defer></script>
 </head>
 <body>
+  <svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true" focusable="false">
+    <symbol id="ic-github" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+    </symbol>
+    <symbol id="ic-apple" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M12.66 8.47c-.02-1.8 1.47-2.67 1.54-2.71-.84-1.23-2.15-1.39-2.61-1.41-1.1-.11-2.17.66-2.73.66-.57 0-1.43-.64-2.36-.62-1.2.02-2.32.7-2.94 1.78-1.26 2.19-.32 5.42.9 7.19.6.86 1.31 1.83 2.25 1.8.9-.04 1.25-.58 2.34-.58 1.09 0 1.4.58 2.35.56.97-.02 1.59-.88 2.18-1.75.69-1 .97-1.97.99-2.02-.02-.01-1.89-.73-1.91-2.9ZM10.87 3.16c.5-.61.84-1.45.75-2.29-.72.03-1.6.48-2.12 1.08-.46.53-.87 1.39-.76 2.21.81.06 1.63-.41 2.13-1Z"/>
+    </symbol>
+    <symbol id="ic-windows" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M1.5 1.5h6v6h-6v-6Zm7 0h6v6h-6v-6Zm-7 7h6v6h-6v-6Zm7 0h6v6h-6v-6Z"/>
+    </symbol>
+    <symbol id="ic-copy" viewBox="0 0 16 16" fill="none">
+      <rect x="5.25" y="5.25" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4" />
+      <path d="M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5" stroke="currentColor" stroke-width="1.4" />
+    </symbol>
+    <symbol id="ic-check" viewBox="0 0 16 16" fill="none">
+      <path d="M3.25 8.5l3 3 6.5-6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+    </symbol>
+    <symbol id="ic-chevron" viewBox="0 0 16 16" fill="none">
+      <path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+    </symbol>
+    <symbol id="ic-daw" viewBox="0 0 16 16" fill="none">
+      <path d="M2.5 10.5V5.5M5.25 12V4M8 13V3M10.75 11.5v-7M13.5 9.5v-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+    </symbol>
+  </svg>
   <div class="ambient-backdrop" aria-hidden="true">
     <div class="orb orb-platinum"></div>
     <div class="orb orb-emerald"></div>
@@ -44,7 +68,7 @@
   <header id="topbar" class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="#download" aria-label="FLMP Home">
-        <img class="brand-logo" src="assets/flmp_256.png" alt="FLMP Logo" width="34" height="34" />
+        <img decoding="async" class="brand-logo" src="assets/flmp_256.png" alt="FLMP Logo" width="34" height="34" />
         <span class="brand-text">
           <span class="brand-name">FLMP</span>
           <span class="brand-sub">FlowLink MultiPlayer</span>
@@ -66,9 +90,7 @@
           rel="noopener noreferrer"
           aria-label="FLMP Open Source Repository on GitHub"
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
-          </svg>
+          <svg width="14" height="14" aria-hidden="true"><use href="#ic-github"/></svg>
           <span class="topbar-github-text">Source</span>
         </a>
 
@@ -105,9 +127,7 @@
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
-                </svg>
+                <svg width="16" height="16" aria-hidden="true"><use href="#ic-github"/></svg>
                 <span>Open Source Code</span>
                 <span class="hero-gh-sub">MIT / Apache-2.0</span>
               </a>
@@ -140,9 +160,7 @@
                 aria-selected="true"
                 data-value="macos"
               >
-                <svg class="os-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <path d="M12.66 8.47c-.02-1.8 1.47-2.67 1.54-2.71-.84-1.23-2.15-1.39-2.61-1.41-1.1-.11-2.17.66-2.73.66-.57 0-1.43-.64-2.36-.62-1.2.02-2.32.7-2.94 1.78-1.26 2.19-.32 5.42.9 7.19.6.86 1.31 1.83 2.25 1.8.9-.04 1.25-.58 2.34-.58 1.09 0 1.4.58 2.35.56.97-.02 1.59-.88 2.18-1.75.69-1 .97-1.97.99-2.02-.02-.01-1.89-.73-1.91-2.9ZM10.87 3.16c.5-.61.84-1.45.75-2.29-.72.03-1.6.48-2.12 1.08-.46.53-.87 1.39-.76 2.21.81.06 1.63-.41 2.13-1Z"/>
-                </svg>
+                <svg class="os-icon" aria-hidden="true"><use href="#ic-apple"/></svg>
                 <span>macOS</span>
                 <span id="detected-macos" class="detected-badge" hidden>Detected</span>
               </button>
@@ -153,9 +171,7 @@
                 aria-selected="false"
                 data-value="windows"
               >
-                <svg class="os-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <path d="M1.5 1.5h6v6h-6v-6Zm7 0h6v6h-6v-6Zm-7 7h6v6h-6v-6Zm7 0h6v6h-6v-6Z"/>
-                </svg>
+                <svg class="os-icon" aria-hidden="true"><use href="#ic-windows"/></svg>
                 <span>Windows 11</span>
                 <span id="detected-windows" class="detected-badge" hidden>Detected</span>
               </button>
@@ -168,9 +184,7 @@
                   class="btn-primary"
                   href="https://github.com/voklab/flmp/releases/download/v0.1.0/FLMP-macos-arm64.dmg"
                 >
-                  <svg class="os-icon-lg" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                    <path d="M12.66 8.47c-.02-1.8 1.47-2.67 1.54-2.71-.84-1.23-2.15-1.39-2.61-1.41-1.1-.11-2.17.66-2.73.66-.57 0-1.43-.64-2.36-.62-1.2.02-2.32.7-2.94 1.78-1.26 2.19-.32 5.42.9 7.19.6.86 1.31 1.83 2.25 1.8.9-.04 1.25-.58 2.34-.58 1.09 0 1.4.58 2.35.56.97-.02 1.59-.88 2.18-1.75.69-1 .97-1.97.99-2.02-.02-.01-1.89-.73-1.91-2.9ZM10.87 3.16c.5-.61.84-1.45.75-2.29-.72.03-1.6.48-2.12 1.08-.46.53-.87 1.39-.76 2.21.81.06 1.63-.41 2.13-1Z"/>
-                  </svg>
+                  <svg class="os-icon-lg" aria-hidden="true"><use href="#ic-apple"/></svg>
                   <span>Download for macOS (Apple Silicon)</span>
                 </a>
 
@@ -200,13 +214,8 @@
                       type="button"
                       data-copy-target="pkg-cmd-macos"
                     >
-                      <svg class="icon-copy" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <rect x="5.25" y="5.25" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4" />
-                        <path d="M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5" stroke="currentColor" stroke-width="1.4" />
-                      </svg>
-                      <svg class="icon-check" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <path d="M3.25 8.5l3 3 6.5-6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-                      </svg>
+                      <svg class="icon-copy" width="13" height="13" aria-hidden="true"><use href="#ic-copy"/></svg>
+                      <svg class="icon-check" width="13" height="13" aria-hidden="true"><use href="#ic-check"/></svg>
                       <span class="copy-label">Copy</span>
                     </button>
                   </div>
@@ -223,15 +232,7 @@
                     aria-controls="first-launch-drawer-macos"
                   >
                     <span>First-launch note &amp; SHA-256 verification</span>
-                    <svg class="accordion-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M4 6l4 4 4-4"
-                        stroke="currentColor"
-                        stroke-width="1.6"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
+                    <svg class="accordion-chevron" aria-hidden="true"><use href="#ic-chevron"/></svg>
                   </button>
                   <div id="first-launch-drawer-macos" class="drawer-body" data-open="false" aria-hidden="true">
                     <div class="drawer-content">
@@ -249,13 +250,8 @@
                               type="button"
                               data-copy-target="sha-cmd-macos"
                             >
-                              <svg class="icon-copy" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                                <rect x="5.25" y="5.25" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4" />
-                                <path d="M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5" stroke="currentColor" stroke-width="1.4" />
-                              </svg>
-                              <svg class="icon-check" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                                <path d="M3.25 8.5l3 3 6.5-6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-                              </svg>
+                              <svg class="icon-copy" width="13" height="13" aria-hidden="true"><use href="#ic-copy"/></svg>
+                              <svg class="icon-check" width="13" height="13" aria-hidden="true"><use href="#ic-check"/></svg>
                               <span class="copy-label">Copy</span>
                             </button>
                           </div>
@@ -275,9 +271,7 @@
                   class="btn-primary"
                   href="https://github.com/voklab/flmp/releases/download/v0.1.0/FLMP-windows-x64.zip"
                 >
-                  <svg class="os-icon-lg" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                    <path d="M1.5 1.5h6v6h-6v-6Zm7 0h6v6h-6v-6Zm-7 7h6v6h-6v-6Zm7 0h6v6h-6v-6Z"/>
-                  </svg>
+                  <svg class="os-icon-lg" aria-hidden="true"><use href="#ic-windows"/></svg>
                   <span>Download for Windows 11 (x64)</span>
                 </a>
 
@@ -307,13 +301,8 @@
                       type="button"
                       data-copy-target="pkg-cmd-windows"
                     >
-                      <svg class="icon-copy" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <rect x="5.25" y="5.25" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4" />
-                        <path d="M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5" stroke="currentColor" stroke-width="1.4" />
-                      </svg>
-                      <svg class="icon-check" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <path d="M3.25 8.5l3 3 6.5-6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-                      </svg>
+                      <svg class="icon-copy" width="13" height="13" aria-hidden="true"><use href="#ic-copy"/></svg>
+                      <svg class="icon-check" width="13" height="13" aria-hidden="true"><use href="#ic-check"/></svg>
                       <span class="copy-label">Copy</span>
                     </button>
                   </div>
@@ -330,15 +319,7 @@
                     aria-controls="first-launch-drawer-windows"
                   >
                     <span>First-launch note &amp; SHA-256 verification</span>
-                    <svg class="accordion-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M4 6l4 4 4-4"
-                        stroke="currentColor"
-                        stroke-width="1.6"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
+                    <svg class="accordion-chevron" aria-hidden="true"><use href="#ic-chevron"/></svg>
                   </button>
                   <div id="first-launch-drawer-windows" class="drawer-body" data-open="false" aria-hidden="true">
                     <div class="drawer-content">
@@ -356,13 +337,8 @@
                               type="button"
                               data-copy-target="sha-cmd-windows"
                             >
-                              <svg class="icon-copy" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                                <rect x="5.25" y="5.25" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4" />
-                                <path d="M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5" stroke="currentColor" stroke-width="1.4" />
-                              </svg>
-                              <svg class="icon-check" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                                <path d="M3.25 8.5l3 3 6.5-6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
-                              </svg>
+                              <svg class="icon-copy" width="13" height="13" aria-hidden="true"><use href="#ic-copy"/></svg>
+                              <svg class="icon-check" width="13" height="13" aria-hidden="true"><use href="#ic-check"/></svg>
                               <span class="copy-label">Copy</span>
                             </button>
                           </div>
@@ -391,7 +367,7 @@
                 data-lightbox-alt="FLMP Start Page"
                 aria-label="Inspect FLMP Start Page screenshot"
               >
-                <img
+                <img decoding="async"
                   src="assets/flmp-lobby.png"
                   alt="FLMP Start Page showing FL Studio link, Host or Join toggle, and Previous Sessions"
                   width="968"
@@ -433,15 +409,7 @@
                 aria-controls="guide-drawer"
               >
                 <span id="guide-toggle-label">How to use?</span>
-                <svg class="toggle-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path
-                    d="M4 6l4 4 4-4"
-                    stroke="currentColor"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
+                <svg class="toggle-chevron" aria-hidden="true"><use href="#ic-chevron"/></svg>
               </button>
             </div>
           </div>
@@ -502,7 +470,7 @@
                     data-lightbox-alt="Host a Session in 3 Clicks"
                     aria-label="Inspect Host a Session visual guide"
                   >
-                    <img
+                    <img decoding="async"
                       src="assets/guide-host.png"
                       alt="Host a Session in 3 Clicks"
                       width="2112"
@@ -538,7 +506,7 @@
                     data-lightbox-alt="Join a Session in 4 Clicks"
                     aria-label="Inspect Join a Session visual guide"
                   >
-                    <img
+                    <img decoding="async"
                       src="assets/guide-join.png"
                       alt="Join a Session in 4 Clicks"
                       width="2112"
@@ -566,7 +534,7 @@
                     data-lightbox-alt="Reset project data folder popup inside FL Studio"
                     aria-label="Inspect FL Studio project data folder popup guide"
                   >
-                    <img
+                    <img decoding="async"
                       src="assets/guide-fl-popup.png"
                       alt="Reset project data folder popup inside FL Studio"
                       width="1017"
@@ -827,9 +795,7 @@
                   <tr>
                     <td>
                       <span class="compat-row-title">
-                        <svg class="compat-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                          <path d="M12.66 8.47c-.02-1.8 1.47-2.67 1.54-2.71-.84-1.23-2.15-1.39-2.61-1.41-1.1-.11-2.17.66-2.73.66-.57 0-1.43-.64-2.36-.62-1.2.02-2.32.7-2.94 1.78-1.26 2.19-.32 5.42.9 7.19.6.86 1.31 1.83 2.25 1.8.9-.04 1.25-.58 2.34-.58 1.09 0 1.4.58 2.35.56.97-.02 1.59-.88 2.18-1.75.69-1 .97-1.97.99-2.02-.02-.01-1.89-.73-1.91-2.9ZM10.87 3.16c.5-.61.84-1.45.75-2.29-.72.03-1.6.48-2.12 1.08-.46.53-.87 1.39-.76 2.21.81.06 1.63-.41 2.13-1Z"/>
-                        </svg>
+                        <svg class="compat-icon" aria-hidden="true"><use href="#ic-apple"/></svg>
                         <span class="compat-name">macOS 14+ (Apple Silicon)</span>
                       </span>
                       <span class="compat-detail">Prebuilt <code>.dmg</code> &amp; Homebrew Cask. Uses built-in CoreMIDI.</span>
@@ -839,9 +805,7 @@
                   <tr>
                     <td>
                       <span class="compat-row-title">
-                        <svg class="compat-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                          <path d="M1.5 1.5h6v6h-6v-6Zm7 0h6v6h-6v-6Zm-7 7h6v6h-6v-6Zm7 0h6v6h-6v-6Z"/>
-                        </svg>
+                        <svg class="compat-icon" aria-hidden="true"><use href="#ic-windows"/></svg>
                         <span class="compat-name">Windows 11 (25H2+ x64)</span>
                       </span>
                       <span class="compat-detail">Portable <code>.zip</code> &amp; Scoop. Uses Windows MIDI Services loopback.</span>
@@ -851,9 +815,7 @@
                   <tr>
                     <td>
                       <span class="compat-row-title">
-                        <svg class="compat-icon compat-icon-muted" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                          <path d="M12.66 8.47c-.02-1.8 1.47-2.67 1.54-2.71-.84-1.23-2.15-1.39-2.61-1.41-1.1-.11-2.17.66-2.73.66-.57 0-1.43-.64-2.36-.62-1.2.02-2.32.7-2.94 1.78-1.26 2.19-.32 5.42.9 7.19.6.86 1.31 1.83 2.25 1.8.9-.04 1.25-.58 2.34-.58 1.09 0 1.4.58 2.35.56.97-.02 1.59-.88 2.18-1.75.69-1 .97-1.97.99-2.02-.02-.01-1.89-.73-1.91-2.9ZM10.87 3.16c.5-.61.84-1.45.75-2.29-.72.03-1.6.48-2.12 1.08-.46.53-.87 1.39-.76 2.21.81.06 1.63-.41 2.13-1Z"/>
-                        </svg>
+                        <svg class="compat-icon compat-icon-muted" aria-hidden="true"><use href="#ic-apple"/></svg>
                         <span class="compat-name">macOS (Intel x86_64)</span>
                       </span>
                       <span class="compat-detail">Not prebuilt yet; compile from source via Rust.</span>
@@ -863,9 +825,7 @@
                   <tr>
                     <td>
                       <span class="compat-row-title">
-                        <svg class="compat-icon compat-icon-muted" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                          <path d="M1.5 1.5h6v6h-6v-6Zm7 0h6v6h-6v-6Zm-7 7h6v6h-6v-6Zm7 0h6v6h-6v-6Z"/>
-                        </svg>
+                        <svg class="compat-icon compat-icon-muted" aria-hidden="true"><use href="#ic-windows"/></svg>
                         <span class="compat-name">Windows 10 / Earlier Win 11</span>
                       </span>
                       <span class="compat-detail">Missing Windows 11 25H2+ native MIDI 2.0 loopback APIs.</span>
@@ -893,9 +853,7 @@
                   <tr>
                     <td>
                       <span class="compat-row-title">
-                        <svg class="compat-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                          <path d="M2.5 10.5V5.5M5.25 12V4M8 13V3M10.75 11.5v-7M13.5 9.5v-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                        </svg>
+                        <svg class="compat-icon" aria-hidden="true"><use href="#ic-daw"/></svg>
                         <span class="compat-name">FL Studio 2026.2+ (Licensed)</span>
                       </span>
                       <span class="compat-detail">Full live controls, Piano Roll, saved <code>.flp</code> &amp; audio sample sync.</span>
@@ -905,9 +863,7 @@
                   <tr>
                     <td>
                       <span class="compat-row-title">
-                        <svg class="compat-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                          <path d="M2.5 10.5V5.5M5.25 12V4M8 13V3M10.75 11.5v-7M13.5 9.5v-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                        </svg>
+                        <svg class="compat-icon" aria-hidden="true"><use href="#ic-daw"/></svg>
                         <span class="compat-name">FL Studio 2026.2+ (Trial)</span>
                       </span>
                       <span class="compat-detail">Live controls &amp; Piano Roll work; reopening saved <code>.flp</code> requires a license.</span>
@@ -917,9 +873,7 @@
                   <tr>
                     <td>
                       <span class="compat-row-title">
-                        <svg class="compat-icon compat-icon-muted" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                          <path d="M2.5 10.5V5.5M5.25 12V4M8 13V3M10.75 11.5v-7M13.5 9.5v-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                        </svg>
+                        <svg class="compat-icon compat-icon-muted" aria-hidden="true"><use href="#ic-daw"/></svg>
                         <span class="compat-name">FL Studio 2025 or Older</span>
                       </span>
                       <span class="compat-detail">Requires FL Studio 2026.2+ scripting floor &amp; project version parity.</span>
@@ -985,15 +939,7 @@
               aria-controls="more-notes-drawer"
             >
               <span>Piano Roll focus behavior &amp; automated uninstall</span>
-              <svg class="accordion-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M4 6l4 4 4-4"
-                  stroke="currentColor"
-                  stroke-width="1.6"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
+              <svg class="accordion-chevron" aria-hidden="true"><use href="#ic-chevron"/></svg>
             </button>
             <div id="more-notes-drawer" class="drawer-body" data-open="false" aria-hidden="true">
               <div class="drawer-content">
@@ -1041,7 +987,7 @@
         <span id="lightbox-caption" class="lightbox-caption"></span>
         <button id="lightbox-close" class="btn-ghost" type="button">Close (Esc)</button>
       </div>
-      <img id="lightbox-img" class="lightbox-img" alt="" />
+      <img decoding="async" id="lightbox-img" class="lightbox-img" alt="" />
     </div>
   </div>
 </body>

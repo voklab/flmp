@@ -71,10 +71,7 @@
 
     function select(value, focusButton, animate) {
       const prevBtn = buttons.find((b) => b.getAttribute("aria-selected") === "true");
-      const prevIdx = prevBtn ? buttons.indexOf(prevBtn) : 0;
       const nextBtn = buttons.find((b) => b.dataset.value === value);
-      const nextIdx = nextBtn ? buttons.indexOf(nextBtn) : 0;
-      const direction = nextIdx >= prevIdx ? 1 : -1;
 
       buttons.forEach((btn) => {
         const isSelected = btn.dataset.value === value;
@@ -83,7 +80,7 @@
         if (isSelected && focusButton) btn.focus();
       });
       updateSegmentedThumb(container);
-      onChange(value, { animate: Boolean(animate) && prevBtn !== nextBtn, direction });
+      onChange(value, { animate: Boolean(animate) && prevBtn !== nextBtn });
     }
 
     buttons.forEach((btn, idx) => {
@@ -302,17 +299,46 @@
     if (prefersReducedMotion()) return;
     if (window.matchMedia && !window.matchMedia("(hover: hover)").matches) return;
 
-    document.querySelectorAll(".spotlight-surface").forEach((card) => {
-      card.addEventListener("pointermove", (event) => {
-        const rect = card.getBoundingClientRect();
-        const x = event.clientX - rect.left;
-        const y = event.clientY - rect.top;
-        card.style.setProperty("--mx", `${x.toFixed(1)}px`);
-        card.style.setProperty("--my", `${y.toFixed(1)}px`);
+    const cards = Array.from(document.querySelectorAll(".spotlight-surface"));
+    const rects = new WeakMap();
+
+    window.addEventListener(
+      "scroll",
+      () => {
+        cards.forEach((c) => rects.delete(c));
+      },
+      { passive: true }
+    );
+
+    cards.forEach((card) => {
+      let rafId = 0;
+      let latestX = 0;
+      let latestY = 0;
+
+      card.addEventListener("pointerenter", () => {
+        rects.set(card, card.getBoundingClientRect());
         card.style.setProperty("--spot-opacity", "1");
       });
 
+      card.addEventListener("pointermove", (event) => {
+        let rect = rects.get(card);
+        if (!rect) {
+          rect = card.getBoundingClientRect();
+          rects.set(card, rect);
+        }
+        latestX = event.clientX - rect.left;
+        latestY = event.clientY - rect.top;
+        if (!rafId) {
+          rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            card.style.setProperty("--mx", `${latestX.toFixed(1)}px`);
+            card.style.setProperty("--my", `${latestY.toFixed(1)}px`);
+          });
+        }
+      });
+
       card.addEventListener("pointerleave", () => {
+        rects.delete(card);
         card.style.setProperty("--spot-opacity", "0");
       });
     });
@@ -326,8 +352,17 @@
       .map((link) => ({
         link,
         el: document.querySelector(link.getAttribute("href")),
+        top: 0,
       }))
       .filter((entry) => entry.el);
+
+    function measureSections() {
+      sections.forEach((entry) => {
+        entry.top = entry.el.offsetTop;
+      });
+    }
+    measureSections();
+    window.addEventListener("resize", measureSections, { passive: true });
 
     const reduced = prefersReducedMotion();
     const revealEls = Array.from(document.querySelectorAll("[data-reveal]"));
@@ -376,7 +411,7 @@
         const probeY = y + 170;
         let current = sections[0];
         for (const entry of sections) {
-          if (entry.el.offsetTop <= probeY) current = entry;
+          if (entry.top <= probeY) current = entry;
         }
         sections.forEach((entry) => {
           entry.link.classList.toggle("is-active", entry === current && y > 40);
@@ -386,10 +421,12 @@
       if (stageFrame && !reduced) {
         const rect = stageFrame.getBoundingClientRect();
         const vh = window.innerHeight || 800;
-        const progress = Math.min(1, Math.max(0, (vh - rect.top) / (vh * 0.72)));
-        const scale = 0.978 + 0.022 * progress;
-        const translateY = (1 - progress) * 14;
-        stageFrame.style.transform = `translate3d(0, ${translateY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+        if (rect.top < vh && rect.bottom > 0) {
+          const progress = Math.min(1, Math.max(0, (vh - rect.top) / (vh * 0.72)));
+          const scale = 0.98 + 0.02 * progress;
+          const translateY = (1 - progress) * 12;
+          stageFrame.style.transform = `translate3d(0, ${translateY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+        }
       }
     }
 
