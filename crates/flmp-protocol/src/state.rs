@@ -1,7 +1,7 @@
 //! Deterministic state mirror with O(1) incremental BLAKE3 multiset hashing,
 //! host-ordered edit log, short per-control leases, read-only enforcement, and per-user undo.
 
-use crate::types::{LiveOp, OpValue, PeerId, PeerInfo, SnapshotState, StampedOp, TargetId};
+use crate::types::{LiveOp, NoteBatch, OpValue, PeerId, PeerInfo, SnapshotState, StampedOp, TargetId};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 pub const DEFAULT_LEASE_MS: u64 = 500;
@@ -159,6 +159,9 @@ pub struct HostEngine {
     history: VecDeque<StampedOp>,
     undo_stacks: HashMap<PeerId, Vec<UndoEntry>>,
     active_gestures: HashMap<(PeerId, TargetId), Option<OpValue>>,
+    notes: BTreeMap<(u16, u16), NoteBatch>,
+    head_checkpoint_hash: Option<[u8; 32]>,
+    project_generation: u64,
 }
 
 impl HostEngine {
@@ -175,6 +178,9 @@ impl HostEngine {
             history: VecDeque::with_capacity(256),
             undo_stacks: HashMap::new(),
             active_gestures: HashMap::new(),
+            notes: BTreeMap::new(),
+            head_checkpoint_hash: None,
+            project_generation: 0,
         }
     }
 
@@ -472,6 +478,53 @@ impl HostEngine {
         }
     }
 
+    pub fn head_checkpoint_hash(&self) -> Option<[u8; 32]> {
+        self.head_checkpoint_hash
+    }
+
+    pub fn project_generation(&self) -> u64 {
+        self.project_generation
+    }
+
+    /// Record a new checkpoint submission against the authoritative session head.
+    /// Returns `true` if `parent_hash` diverged from the existing head (a structural fork).
+    pub fn record_checkpoint(
+        &mut self,
+        new_hash: [u8; 32],
+        parent_hash: Option<[u8; 32]>,
+        promote_head: bool,
+    ) -> bool {
+        let is_fork = match self.head_checkpoint_hash {
+            Some(head) if head != new_hash => parent_hash != Some(head),
+            _ => false,
+        };
+        if promote_head || (!is_fork && self.head_checkpoint_hash != Some(new_hash)) {
+            self.head_checkpoint_hash = Some(new_hash);
+            self.project_generation = self.project_generation.saturating_add(1);
+        }
+        is_fork
+    }
+
+    /// Commit a Piano Roll note batch into authoritative host state with monotonic revision ordering.
+    pub fn commit_notes(&mut self, actor: PeerId, mut batch: NoteBatch) -> Result<u64, RejectReason> {
+        let Some(peer) = self.peers.get(&actor) else {
+            return Err(RejectReason::UnknownPeer);
+        };
+        if !peer.role.can_edit() {
+            return Err(RejectReason::ReadOnly);
+        }
+        if !batch.is_valid() {
+            return Err(RejectReason::InvalidOp);
+        }
+        for n in &mut batch.notes {
+            n.selected = false;
+        }
+        self.mirror.rev += 1;
+        let rev = self.mirror.rev;
+        self.notes.insert((batch.pattern, batch.channel), batch);
+        Ok(rev)
+    }
+
     pub fn snapshot(&self) -> SnapshotState {
         SnapshotState {
             rev: self.mirror.rev(),
@@ -479,6 +532,9 @@ impl HostEngine {
             baton_holder: self.baton_holder,
             entries: self.mirror.entries(),
             peers: self.peers(),
+            notes: self.notes.values().cloned().collect(),
+            head_checkpoint_hash: self.head_checkpoint_hash,
+            project_generation: self.project_generation,
         }
     }
 
@@ -731,5 +787,52 @@ mod tests {
         };
         assert!(u.is_undo);
         assert_eq!(u.op.value, OpValue::F32(0.8));
+    }
+
+    #[test]
+    fn notes_commit_monotonically_into_snapshot_and_forks_are_detected() {
+        let host = peer(1, "Host", Role::Host);
+        let editor = peer(2, "Editor", Role::Editor);
+        let mut engine = HostEngine::new("HeadTest", host.clone());
+        engine.add_peer(editor.clone());
+
+        let batch = NoteBatch {
+            pattern: 1,
+            channel: 0,
+            ppq: 96,
+            notes: vec![crate::NoteItem {
+                number: 60,
+                time: 0,
+                length: 96,
+                group: 0,
+                pan: 0.0,
+                velocity: 0.8,
+                release: 0.0,
+                color: 0,
+                fcut: 0.0,
+                fres: 0.0,
+                pitchofs: 0.0,
+                slide: false,
+                porta: false,
+                muted: false,
+                selected: true,
+                repeats: 0,
+            }],
+        };
+        let r1 = engine.commit_notes(host.id, batch.clone()).unwrap();
+        let r2 = engine.commit_notes(editor.id, batch).unwrap();
+        assert!(r2 > r1);
+        let snap = engine.snapshot();
+        assert_eq!(snap.notes.len(), 1);
+        assert!(!snap.notes[0].notes[0].selected);
+
+        // Checkpoint lineage & fork detection.
+        let h1 = [1u8; 32];
+        let h2 = [2u8; 32];
+        let h3 = [3u8; 32];
+        assert!(!engine.record_checkpoint(h1, None, true));
+        assert!(!engine.record_checkpoint(h2, Some(h1), false));
+        assert!(engine.record_checkpoint(h3, Some(h1), false)); // parent is stale h1 != head h2 -> FORK!
+        assert_eq!(engine.head_checkpoint_hash(), Some(h2));
     }
 }

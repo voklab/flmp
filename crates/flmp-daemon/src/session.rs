@@ -12,8 +12,9 @@ use crate::updater::{
     load_rollback_info, pull_rebuild_and_restart, rollback_to_previous_version, trigger_relaunch,
 };
 use flmp_assets::{
-    AssetManifest, CasStore, CheckpointDelta, CheckpointStore, ChunkRef, PreflightReport,
-    QuarantinedCheckpoint, hex_short, inspect_flp_file, preflight_check, scan_installed_plugins,
+    AssetManifest, CasStore, CheckpointDelta, CheckpointStore, ChunkRef, FlpInspection,
+    PreflightReport, QuarantinedCheckpoint, diff_flp_inspections, hex_short, inspect_flp_file,
+    preflight_check, scan_installed_plugins,
 };
 use flmp_midi::bridge::{BridgeEvent, BridgeHandle, spawn_live_midi_bridge, spawn_mock_bridge};
 use flmp_midi::loopback::{ensure_loopback, loopback_status};
@@ -65,6 +66,8 @@ pub struct PendingCheckpointUi {
     pub preflight: PreflightReport,
     pub plugins: Vec<String>,
     pub inspection_ok: bool,
+    pub is_fork: bool,
+    pub diff_summary: Option<String>,
 }
 
 struct JoinWorkerOutcome {
@@ -239,6 +242,8 @@ pub enum UiAction {
     },
     Disconnect,
     ArmLiveSyncOnCurrentProject,
+    AcquireBaton,
+    ReleaseBaton,
     UndoMyEdit,
     CommitCheckpoint {
         flp_path: PathBuf,
@@ -418,6 +423,8 @@ async fn run_controller_loop(
     let mut active_join_gen: u64 = 0;
     let mut join_in_flight = false;
     let mut last_shared_flp_hash: Option<[u8; 32]> = None;
+    let mut last_head_checkpoint_hash: Option<[u8; 32]> = None;
+    let mut last_approved_inspection: Option<FlpInspection> = None;
     let mut last_seen_flp_mtime: Option<(PathBuf, SystemTime)> = None;
 
     // Scan installed plugins, recent .flp projects, and first-run setup asynchronously so a macOS
@@ -914,6 +921,8 @@ async fn run_controller_loop(
                                 local_offered_chunks.clear();
                                 last_synced_notes.clear();
                                 last_shared_flp_hash = None;
+                                last_head_checkpoint_hash = None;
+                                last_approved_inspection = None;
                                 last_seen_flp_mtime = None;
                                 let missing_resumed_project = resume_ref
                                     .as_ref()
@@ -923,9 +932,12 @@ async fn run_controller_loop(
                                 // Stage attached `.flp` project immediately so any joining
                                 // collaborator receives it automatically.
                                 if let Some(flp) = project_path.as_ref().filter(|p| p.is_file()) {
-                                    let req_plugins = inspect_flp_file(flp)
-                                        .map(|i| i.plugins)
+                                    let insp = inspect_flp_file(flp).ok();
+                                    let req_plugins = insp
+                                        .as_ref()
+                                        .map(|i| i.plugins.clone())
                                         .unwrap_or_default();
+                                    last_approved_inspection = insp;
                                     let file_label = flp
                                         .file_name()
                                         .and_then(|n| n.to_str())
@@ -938,11 +950,14 @@ async fn run_controller_loop(
                                     ) {
                                         next_ckpt_rev += 1;
                                         last_shared_flp_hash = Some(delta.new_hash);
+                                        last_head_checkpoint_hash = Some(delta.new_hash);
                                         last_seen_flp_mtime =
                                             file_mtime(flp).map(|t| (flp.clone(), t));
                                         let _ = host.cmd_tx.send(HostCommand::CommitCheckpoint {
                                             checkpoint_rev: delta.checkpoint_rev,
                                             base_hash: delta.base_hash,
+                                            parent_hash: None,
+                                            mirror_rev: 0,
                                             new_hash: delta.new_hash,
                                             uncompressed_size: delta.uncompressed_size,
                                             summary: delta.summary,
@@ -1202,6 +1217,24 @@ async fn run_controller_loop(
                             repaint();
                         }
                     }
+                    UiAction::AcquireBaton => match &active_net {
+                        ActiveNet::Host(h) => {
+                            let _ = h.cmd_tx.send(HostCommand::AcquireBaton);
+                        }
+                        ActiveNet::Client(c) => {
+                            let _ = c.cmd_tx.send(ClientCommand::AcquireBaton);
+                        }
+                        ActiveNet::None => {}
+                    },
+                    UiAction::ReleaseBaton => match &active_net {
+                        ActiveNet::Host(h) => {
+                            let _ = h.cmd_tx.send(HostCommand::ReleaseBaton);
+                        }
+                        ActiveNet::Client(c) => {
+                            let _ = c.cmd_tx.send(ClientCommand::ReleaseBaton);
+                        }
+                        ActiveNet::None => {}
+                    },
                     UiAction::UndoMyEdit => {
                         match &active_net {
                             ActiveNet::Host(h) => { let _ = h.cmd_tx.send(HostCommand::LocalUndo); }
@@ -1220,13 +1253,21 @@ async fn run_controller_loop(
                             repaint();
                             continue;
                         }
-                        let req_plugins = inspect_flp_file(&flp_path)
-                            .map(|i| i.plugins)
+                        let insp = inspect_flp_file(&flp_path).ok();
+                        let req_plugins = insp
+                            .as_ref()
+                            .map(|i| i.plugins.clone())
                             .unwrap_or_default();
+                        let cur_mirror_rev = view.lock().unwrap().rev;
+                        let parent_hash = last_head_checkpoint_hash;
                         match ckpt_store.commit_local_flp_portable(&flp_path, next_ckpt_rev, &summary) {
                             Ok(delta) => {
                                 next_ckpt_rev += 1;
                                 last_shared_flp_hash = Some(delta.new_hash);
+                                last_head_checkpoint_hash = Some(delta.new_hash);
+                                if insp.is_some() {
+                                    last_approved_inspection = insp;
+                                }
                                 last_seen_flp_mtime =
                                     file_mtime(&flp_path).map(|t| (flp_path.clone(), t));
                                 match &active_net {
@@ -1234,6 +1275,8 @@ async fn run_controller_loop(
                                         let _ = h.cmd_tx.send(HostCommand::CommitCheckpoint {
                                             checkpoint_rev: delta.checkpoint_rev,
                                             base_hash: delta.base_hash,
+                                            parent_hash,
+                                            mirror_rev: cur_mirror_rev,
                                             new_hash: delta.new_hash,
                                             uncompressed_size: delta.uncompressed_size,
                                             summary: delta.summary.clone(),
@@ -1245,6 +1288,8 @@ async fn run_controller_loop(
                                         let _ = c.cmd_tx.send(ClientCommand::CommitCheckpoint {
                                             checkpoint_rev: delta.checkpoint_rev,
                                             base_hash: delta.base_hash,
+                                            parent_hash,
+                                            mirror_rev: cur_mirror_rev,
                                             new_hash: delta.new_hash,
                                             uncompressed_size: delta.uncompressed_size,
                                             summary: delta.summary.clone(),
@@ -1344,6 +1389,10 @@ async fn run_controller_loop(
                                     if should_link {
                                         last_synced_notes.clear();
                                         last_shared_flp_hash = Some(approved_hash);
+                                        last_head_checkpoint_hash = Some(approved_hash);
+                                        if let Ok(insp) = inspect_flp_file(&saved) {
+                                            last_approved_inspection = Some(insp);
+                                        }
                                         last_seen_flp_mtime =
                                             file_mtime(&saved).map(|t| (saved.clone(), t));
                                     }
@@ -1871,12 +1920,12 @@ async fn run_controller_loop(
                         }
                     }
                     HostEvent::CheckpointReceived {
-                        checkpoint_rev, author, base_hash, new_hash, uncompressed_size, summary, required_plugins: _, payload
+                        checkpoint_rev, author, base_hash, parent_hash: _, mirror_rev: _, is_fork, new_hash, uncompressed_size, summary, required_plugins: _, payload
                     } => {
                         let plugins_snap = installed_plugins.lock().unwrap().clone();
                         handle_incoming_checkpoint(
-                            &view, &ckpt_store, &plugins_snap,
-                            checkpoint_rev, author, base_hash, new_hash, uncompressed_size, summary, payload,
+                            &view, &ckpt_store, &plugins_snap, last_approved_inspection.as_ref(),
+                            checkpoint_rev, author, base_hash, is_fork, new_hash, uncompressed_size, summary, payload,
                         );
                         repaint();
                     }
@@ -1988,12 +2037,12 @@ async fn run_controller_loop(
                         }
                     }
                     ClientEvent::CheckpointReceived {
-                        checkpoint_rev, author, base_hash, new_hash, uncompressed_size, summary, required_plugins: _, payload
+                        checkpoint_rev, author, base_hash, parent_hash: _, mirror_rev: _, is_fork, new_hash, uncompressed_size, summary, required_plugins: _, payload
                     } => {
                         let plugins_snap = installed_plugins.lock().unwrap().clone();
                         handle_incoming_checkpoint(
-                            &view, &ckpt_store, &plugins_snap,
-                            checkpoint_rev, author, base_hash, new_hash, uncompressed_size, summary, payload,
+                            &view, &ckpt_store, &plugins_snap, last_approved_inspection.as_ref(),
+                            checkpoint_rev, author, base_hash, is_fork, new_hash, uncompressed_size, summary, payload,
                         );
                         repaint();
                     }
@@ -2190,6 +2239,8 @@ async fn run_controller_loop(
                             .unwrap_or_else(|| "Host".into());
                         active_session_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let init_ops = client.initial_ops.clone();
+                        let init_notes = client.initial_notes.clone();
+                        last_head_checkpoint_hash = client.initial_head_checkpoint_hash;
                         let (already_fl_connected, has_known_project) = {
                             let mut v = view.lock().unwrap();
                             let prev_proj = v
@@ -2200,6 +2251,9 @@ async fn run_controller_loop(
                                 .and_then(|s| s.project_path.clone())
                                 .filter(|p| p.is_file());
                             let known = prev_proj.is_some();
+                            if let Some(p) = &prev_proj {
+                                last_approved_inspection = inspect_flp_file(p).ok();
+                            }
                             v.mode = SessionMode::Joined {
                                 session_name: client.session_name.clone(),
                             };
@@ -2217,6 +2271,13 @@ async fn run_controller_loop(
                                     presence: None,
                                 })
                                 .collect();
+                            for nb in init_notes {
+                                let k = (nb.pattern, nb.channel);
+                                last_synced_notes.insert(k, normalize_notes_for_diff(&nb.notes));
+                                if v.pending_notes.len() < MAX_PENDING_NOTE_PATTERNS {
+                                    v.pending_notes.insert(k, nb);
+                                }
+                            }
                             v.last_journal_path = Some(journal_path.clone());
                             if let Some(p) = &prev_proj {
                                 last_shared_flp_hash = valid_flp_blake3(p);
@@ -2307,8 +2368,11 @@ async fn run_controller_loop(
                                 None
                             }
                         };
-                        if let Some(flp_path) = candidate
-                            && let Some(mtime) = file_mtime(&flp_path) {
+                        if let Some(active_flp) = candidate {
+                            // Also detect FL Studio's "Save new version" (`Save As` in the same folder).
+                            let flp_path = find_newer_sibling_flp(&active_flp, last_seen_flp_mtime.as_ref().map(|(_, t)| *t))
+                                .unwrap_or(active_flp);
+                            if let Some(mtime) = file_mtime(&flp_path) {
                                 let settled = mtime
                                     .elapsed()
                                     .unwrap_or_default()
@@ -2332,6 +2396,7 @@ async fn run_controller_loop(
                                         }
                                 }
                             }
+                        }
                     }
                 }
         }
@@ -2648,9 +2713,11 @@ fn handle_incoming_checkpoint(
     view: &Arc<Mutex<SessionView>>,
     ckpt_store: &CheckpointStore,
     installed_plugins: &BTreeSet<String>,
+    prev_inspection: Option<&FlpInspection>,
     checkpoint_rev: u64,
     author: PeerId,
     base_hash: Option<[u8; 32]>,
+    is_fork: bool,
     new_hash: [u8; 32],
     uncompressed_size: u64,
     summary: String,
@@ -2669,6 +2736,10 @@ fn handle_incoming_checkpoint(
             let insp = inspect_flp_file(&q.quarantine_path).ok();
             let inspection_ok = insp.is_some();
             let plugins = insp.as_ref().map(|i| i.plugins.clone()).unwrap_or_default();
+            let diff_summary = match (prev_inspection, insp.as_ref()) {
+                (Some(prev), Some(next)) => diff_flp_inspections(prev, next).summary_line(),
+                _ => None,
+            };
             let preflight = insp
                 .as_ref()
                 .map(|i| preflight_check(i, installed_plugins, &samples_output_dir()))
@@ -2700,9 +2771,10 @@ fn handle_incoming_checkpoint(
                 }
             }
             v.push_log(format!(
-                "Quarantined checkpoint #{} from {author_name} ({:.1} KiB delta, {} missing plugins)",
+                "Quarantined checkpoint #{} from {author_name} ({:.1} KiB{}, {} missing plugins)",
                 q.checkpoint_rev,
                 q.delta_bytes as f64 / 1024.0,
+                if is_fork { ", FORK" } else { "" },
                 preflight.missing_plugins.len()
             ));
             v.quarantined_checkpoints.push(PendingCheckpointUi {
@@ -2712,6 +2784,8 @@ fn handle_incoming_checkpoint(
                 preflight,
                 plugins,
                 inspection_ok,
+                is_fork,
+                diff_summary,
             });
         }
         Err(err) => {
@@ -2720,6 +2794,37 @@ fn handle_incoming_checkpoint(
             ));
         }
     }
+}
+
+fn find_newer_sibling_flp(active_flp: &Path, last_seen: Option<SystemTime>) -> Option<PathBuf> {
+    let parent = active_flp.parent()?;
+    let active_stem = active_flp.file_stem()?.to_str()?;
+    let base_prefix = active_stem.split('_').next().unwrap_or(active_stem);
+    if base_prefix.len() < 3 {
+        return None;
+    }
+    let threshold = last_seen.unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(parent).ok()?.flatten() {
+        let p = entry.path();
+        if p == active_flp || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("flp")) {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !stem.starts_with(base_prefix) {
+            continue;
+        }
+        if let Ok(m) = entry.metadata().and_then(|m| m.modified())
+            && m > threshold
+            && m.elapsed().is_ok_and(|el| el <= Duration::from_secs(10))
+            && newest.as_ref().is_none_or(|(prev_m, _)| m > *prev_m)
+        {
+            newest = Some((m, p));
+        }
+    }
+    newest.map(|(_, p)| p)
 }
 
 fn track_remote_asset(

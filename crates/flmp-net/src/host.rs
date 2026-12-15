@@ -72,6 +72,8 @@ pub enum HostCommand {
     CommitCheckpoint {
         checkpoint_rev: u64,
         base_hash: Option<[u8; 32]>,
+        parent_hash: Option<[u8; 32]>,
+        mirror_rev: u64,
         new_hash: [u8; 32],
         uncompressed_size: u64,
         summary: String,
@@ -115,6 +117,9 @@ pub enum HostEvent {
         checkpoint_rev: u64,
         author: PeerId,
         base_hash: Option<[u8; 32]>,
+        parent_hash: Option<[u8; 32]>,
+        mirror_rev: u64,
+        is_fork: bool,
         new_hash: [u8; 32],
         uncompressed_size: u64,
         summary: String,
@@ -546,21 +551,18 @@ fn spawn_broadcast_bulk(
     exclude: Option<PeerId>,
     msg: BulkStreamMsg,
 ) {
-    let targets: Vec<Connection> = peers
-        .iter()
-        .filter(|&(&pid, _)| Some(pid) != exclude)
-        .map(|(_, p)| p.conn.clone())
-        .collect();
-    if targets.is_empty() {
-        return;
-    }
-    tokio::spawn(async move {
-        for conn in targets {
-            if let Err(err) = send_bulk_uni(&conn, &msg).await {
+    for (&pid, p) in peers {
+        if Some(pid) == exclude {
+            continue;
+        }
+        let conn = p.conn.clone();
+        let msg_c = msg.clone();
+        tokio::spawn(async move {
+            if let Err(err) = send_bulk_uni(&conn, &msg_c).await {
                 debug!(%err, "failed to forward bulk stream to peer");
             }
-        }
-    });
+        });
+    }
 }
 
 async fn run_host_actor(
@@ -577,6 +579,8 @@ async fn run_host_actor(
     let mut digest_tick = tokio::time::interval(DIGEST_INTERVAL);
     // Track which peer owns which announced CAS chunk so chunk requests route cleanly.
     let mut chunk_owners: HashMap<[u8; 32], PeerId> = HashMap::new();
+    // Track active asset offers so late joiners automatically receive session samples/stems.
+    let mut active_asset_offers: HashMap<[u8; 32], (PeerId, AssetOffer)> = HashMap::new();
     // Track which peers explicitly requested a chunk so served chunks go only to requesters (no broadcast amplification).
     let mut chunk_requesters: HashMap<[u8; 32], HashSet<PeerId>> = HashMap::new();
     // Keep the session's self-contained starter `.flp` checkpoint so collaborators who join
@@ -678,6 +682,8 @@ async fn run_host_actor(
                     HostCommand::CommitCheckpoint {
                         checkpoint_rev,
                         base_hash,
+                        parent_hash,
+                        mirror_rev,
                         new_hash,
                         uncompressed_size,
                         summary,
@@ -688,6 +694,7 @@ async fn run_host_actor(
                             if let Some(j) = &mut journal {
                                 let _ = j.truncate();
                             }
+                            let is_fork = engine.record_checkpoint(new_hash, parent_hash, true);
                             let bulk = BulkStreamMsg::CheckpointDelta {
                                 checkpoint_rev,
                                 author: host_id,
@@ -697,30 +704,41 @@ async fn run_host_actor(
                                 summary,
                                 required_plugins,
                                 payload,
+                                parent_hash,
+                                mirror_rev,
+                                is_fork,
                             };
                             if base_hash.is_none() {
                                 starter_checkpoint = Some(bulk.clone());
                             }
                             spawn_broadcast_bulk(&peers, None, bulk);
+                            // Automatically release structural baton once host publishes save.
+                            if engine.release_baton(host_id) {
+                                let _ = evt_tx.send(HostEvent::BatonChanged(None));
+                                for p in peers.values() {
+                                    let _ = p.tx.send(HostMsg::BatonChanged { holder: None });
+                                }
+                            }
                         } else {
                             warn!("host cannot commit checkpoint while another peer holds the baton");
                         }
                     }
                     HostCommand::ProposeNotes(batch) => {
-                        let rev = engine.rev() + 1;
-                        let msg = HostMsg::NotesCommitted {
-                            rev,
-                            actor: host_id,
-                            batch: batch.clone(),
-                        };
-                        for p in peers.values() {
-                            let _ = p.tx.send(msg.clone());
+                        if let Ok(rev) = engine.commit_notes(host_id, batch.clone()) {
+                            let msg = HostMsg::NotesCommitted {
+                                rev,
+                                actor: host_id,
+                                batch: batch.clone(),
+                            };
+                            for p in peers.values() {
+                                let _ = p.tx.send(msg.clone());
+                            }
+                            let _ = evt_tx.send(HostEvent::NotesCommitted {
+                                rev,
+                                actor: host_id,
+                                batch,
+                            });
                         }
-                        let _ = evt_tx.send(HostEvent::NotesCommitted {
-                            rev,
-                            actor: host_id,
-                            batch,
-                        });
                     }
                     HostCommand::AnnounceAsset(offer) => {
                         if offer.is_valid()
@@ -729,6 +747,11 @@ async fn run_host_actor(
                         {
                             for &(h, _) in &offer.chunks {
                                 chunk_owners.entry(h).or_insert(host_id);
+                            }
+                            if active_asset_offers.len() < 128
+                                || active_asset_offers.contains_key(&offer.file_hash)
+                            {
+                                active_asset_offers.insert(offer.file_hash, (host_id, offer.clone()));
                             }
                             let msg = HostMsg::AssetAvailable {
                                 owner: host_id,
@@ -803,6 +826,7 @@ async fn run_host_actor(
                             let _ = tx.send(HostMsg::Reject {
                                 reason: "session is full".into(),
                             });
+                            conn.close(1u32.into(), b"session full");
                             continue;
                         }
                         // Disambiguate display name if another connected participant uses the same name,
@@ -835,6 +859,12 @@ async fn run_host_actor(
                                 let _ = send_bulk_uni(&peer_conn, &ckpt).await;
                             });
                         }
+                        for (owner, offer) in active_asset_offers.values() {
+                            let _ = tx.send(HostMsg::AssetAvailable {
+                                owner: *owner,
+                                offer: offer.clone(),
+                            });
+                        }
                         peers.insert(pid, ConnectedPeer { conn_id, conn, tx });
                         info!(peer = %pid, name = %info.name, role = ?info.role, "peer joined session");
                         let _ = evt_tx.send(HostEvent::PeerJoined(info));
@@ -847,6 +877,7 @@ async fn run_host_actor(
                             &mut engine,
                             &peers,
                             &mut chunk_owners,
+                            &mut active_asset_offers,
                             &mut chunk_requesters,
                             &mut journal,
                             &evt_tx,
@@ -903,6 +934,9 @@ async fn run_host_actor(
                                 summary,
                                 required_plugins,
                                 payload,
+                                parent_hash,
+                                mirror_rev,
+                                is_fork: _,
                             } => {
                                 let allowed = match engine.baton_holder() {
                                     Some(holder) => holder == peer,
@@ -921,6 +955,7 @@ async fn run_host_actor(
                                     warn!(%peer, "rejected out-of-bounds checkpoint delta metadata");
                                     continue;
                                 }
+                                let is_fork = engine.record_checkpoint(new_hash, parent_hash, false);
                                 let clean_summary = sanitize_display_name(&summary, 128);
                                 let fwd = BulkStreamMsg::CheckpointDelta {
                                     checkpoint_rev,
@@ -931,15 +966,28 @@ async fn run_host_actor(
                                     summary: clean_summary.clone(),
                                     required_plugins: required_plugins.clone(),
                                     payload: payload.clone(),
+                                    parent_hash,
+                                    mirror_rev,
+                                    is_fork,
                                 };
-                                if base_hash.is_none() {
+                                // Only promote non-fork self-contained checkpoints as the late-join starter.
+                                if base_hash.is_none() && !is_fork {
                                     starter_checkpoint = Some(fwd.clone());
                                 }
                                 spawn_broadcast_bulk(&peers, Some(peer), fwd);
+                                if engine.release_baton(peer) {
+                                    let _ = evt_tx.send(HostEvent::BatonChanged(None));
+                                    for p in peers.values() {
+                                        let _ = p.tx.send(HostMsg::BatonChanged { holder: None });
+                                    }
+                                }
                                 let _ = evt_tx.send(HostEvent::CheckpointReceived {
                                     checkpoint_rev,
                                     author: peer,
                                     base_hash,
+                                    parent_hash,
+                                    mirror_rev,
+                                    is_fork,
                                     new_hash,
                                     uncompressed_size,
                                     summary: clean_summary,
@@ -1050,6 +1098,7 @@ fn handle_peer_stream_msg(
     engine: &mut HostEngine,
     peers: &HashMap<PeerId, ConnectedPeer>,
     chunk_owners: &mut HashMap<[u8; 32], PeerId>,
+    active_asset_offers: &mut HashMap<[u8; 32], (PeerId, AssetOffer)>,
     chunk_requesters: &mut HashMap<[u8; 32], HashSet<PeerId>>,
     journal: &mut Option<OpJournal>,
     evt_tx: &mpsc::UnboundedSender<HostEvent>,
@@ -1113,8 +1162,7 @@ fn handle_peer_stream_msg(
             }
         }
         ClientMsg::ProposeNotes { batch } => {
-            if engine.peer(&peer).is_some_and(|p| p.role.can_edit()) && batch.is_valid() {
-                let rev = engine.rev() + 1;
+            if let Ok(rev) = engine.commit_notes(peer, batch.clone()) {
                 for p in peers.values() {
                     let _ = p.tx.send(HostMsg::NotesCommitted {
                         rev,
@@ -1136,6 +1184,11 @@ fn handle_peer_stream_msg(
             {
                 for &(h, _) in &offer.chunks {
                     chunk_owners.entry(h).or_insert(peer);
+                }
+                if active_asset_offers.len() < 128
+                    || active_asset_offers.contains_key(&offer.file_hash)
+                {
+                    active_asset_offers.insert(offer.file_hash, (peer, offer.clone()));
                 }
                 for (&pid, p) in peers {
                     if pid != peer {

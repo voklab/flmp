@@ -1591,11 +1591,21 @@ impl FlmpApp {
             });
         }
 
-        // 2. Incoming `.flp` Project Files (bidirectional Host <-> Producer, 1-click Update or Save & Open!)
+        // 2. Incoming `.flp` Project Files (bidirectional Host <-> Producer, fork-aware!)
         if !snap.quarantined_checkpoints.is_empty() {
             ui.add_space(12.0);
-            tinted_glass_card(ui, ACCENT_EMERALD, |ui| {
-                section_heading(ui, "Project File Received", None);
+            let any_fork = snap.quarantined_checkpoints.iter().any(|c| c.is_fork);
+            let card_tint = if any_fork { DOT_AMBER } else { ACCENT_EMERALD };
+            tinted_glass_card(ui, card_tint, |ui| {
+                section_heading(
+                    ui,
+                    if any_fork {
+                        "Project Update (Diverged Save)"
+                    } else {
+                        "Project File Received"
+                    },
+                    None,
+                );
                 for item in &snap.quarantined_checkpoints {
                     let author_id = item.author_id;
                     let checkpoint_rev = item.quarantined.checkpoint_rev;
@@ -1624,6 +1634,24 @@ impl FlmpApp {
                         .size(13.0)
                         .color(TEXT_PRIMARY),
                     );
+                    if item.is_fork {
+                        wrapped_label(
+                            ui,
+                            RichText::new(
+                                "Diverged from your version — both producers saved separately. Use 'Save As...' to keep both or 'Dismiss' to keep yours.",
+                            )
+                            .size(11.5)
+                            .color(DOT_AMBER),
+                        );
+                    }
+                    if let Some(diff) = &item.diff_summary {
+                        wrapped_label(
+                            ui,
+                            RichText::new(format!("Changes: {diff}"))
+                                .size(11.5)
+                                .color(ACCENT_EMERALD),
+                        );
+                    }
                     if !item.inspection_ok {
                         wrapped_label(
                             ui,
@@ -1659,6 +1687,17 @@ impl FlmpApp {
                             RichText::new(format!(
                                 "Missing plugins on this computer: {}",
                                 item.preflight.missing_plugins.join(", ")
+                            ))
+                            .size(11.5)
+                            .color(DOT_AMBER),
+                        );
+                    }
+                    if !item.preflight.missing_samples.is_empty() {
+                        wrapped_label(
+                            ui,
+                            RichText::new(format!(
+                                "Missing {} sample(s) not in FLMP_Samples",
+                                item.preflight.missing_samples.len()
                             ))
                             .size(11.5)
                             .color(DOT_AMBER),
@@ -1759,9 +1798,46 @@ impl FlmpApp {
 
         ui.add_space(12.0);
 
-        // 4. Connected Collaborators (clean, zero Baton badges)
+        // 4. Connected Collaborators + Structural Edit Lock (Baton)
         glass_card(ui, |ui| {
             section_heading(ui, &format!("In This Session ({})", snap.peers.len()), None);
+            if snap.can_edit() {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    match snap.baton_holder {
+                        Some(holder) if Some(holder) == snap.my_peer_id => {
+                            ui.label(
+                                RichText::new("Structure lock: You (released on save)")
+                                    .size(11.5)
+                                    .color(ACCENT_EMERALD),
+                            );
+                            if ghost_compact_button(ui, "Release").clicked() {
+                                self.controller.send(UiAction::ReleaseBaton);
+                            }
+                        }
+                        Some(holder) => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Structure lock: {} is editing plugins/playlist",
+                                    snap.peer_name(holder)
+                                ))
+                                .size(11.5)
+                                .color(DOT_AMBER),
+                            );
+                        }
+                        None => {
+                            if ghost_compact_button(ui, "Reserve Structure Lock")
+                                .on_hover_text(
+                                    "Let peers know before adding plugins or editing playlist clips so saves don't conflict",
+                                )
+                                .clicked()
+                            {
+                                self.controller.send(UiAction::AcquireBaton);
+                            }
+                        }
+                    }
+                });
+            }
             ui.add_space(8.0);
             for (i, p) in snap.peers.iter().enumerate() {
                 if i > 0 {
@@ -3259,6 +3335,8 @@ pub fn capture_doc_screenshots(out_dir: &Path) -> anyhow::Result<()> {
             },
             plugins: vec!["FL Keys".into(), "Fruity Limiter".into()],
             inspection_ok: true,
+            is_fork: false,
+            diff_summary: None,
         }];
         v
     };

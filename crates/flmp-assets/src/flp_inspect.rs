@@ -17,6 +17,79 @@ const EV_TEXT_VERSION: u8 = 199;
 const EV_TEXT_PLUGIN_NAME: u8 = 201;
 const EV_TEXT_DISPLAY_NAME: u8 = 203;
 const EV_DATA_PLUGIN_PARAMS: u8 = 212;
+const EV_DATA_PLUGIN_STATE: u8 = 213;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlpSemanticDiff {
+    pub added_plugins: Vec<String>,
+    pub removed_plugins: Vec<String>,
+    pub added_samples: Vec<String>,
+    pub removed_samples: Vec<String>,
+    pub channel_delta: i32,
+    pub ppq_changed: Option<(u16, u16)>,
+}
+
+impl FlpSemanticDiff {
+    pub fn is_empty(&self) -> bool {
+        self.added_plugins.is_empty()
+            && self.removed_plugins.is_empty()
+            && self.added_samples.is_empty()
+            && self.removed_samples.is_empty()
+            && self.channel_delta == 0
+            && self.ppq_changed.is_none()
+    }
+
+    pub fn summary_line(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.channel_delta > 0 {
+            parts.push(format!("+{} channel(s)", self.channel_delta));
+        } else if self.channel_delta < 0 {
+            parts.push(format!("{} channel(s)", self.channel_delta));
+        }
+        if !self.added_plugins.is_empty() {
+            parts.push(format!("+plugin: {}", self.added_plugins.join(", ")));
+        }
+        if !self.removed_plugins.is_empty() {
+            parts.push(format!("-plugin: {}", self.removed_plugins.join(", ")));
+        }
+        if !self.added_samples.is_empty() {
+            parts.push(format!("+{} sample(s)", self.added_samples.len()));
+        }
+        if let Some((old, new)) = self.ppq_changed {
+            parts.push(format!("PPQ {old}->{new}"));
+        }
+        (!parts.is_empty()).then(|| parts.join(" • "))
+    }
+}
+
+pub fn diff_flp_inspections(prev: &FlpInspection, next: &FlpInspection) -> FlpSemanticDiff {
+    let prev_plugins: BTreeSet<&str> = prev.plugins.iter().map(String::as_str).collect();
+    let next_plugins: BTreeSet<&str> = next.plugins.iter().map(String::as_str).collect();
+    let prev_samples: BTreeSet<&str> = prev.samples.iter().map(String::as_str).collect();
+    let next_samples: BTreeSet<&str> = next.samples.iter().map(String::as_str).collect();
+
+    FlpSemanticDiff {
+        added_plugins: next_plugins
+            .difference(&prev_plugins)
+            .map(|s| (*s).to_string())
+            .collect(),
+        removed_plugins: prev_plugins
+            .difference(&next_plugins)
+            .map(|s| (*s).to_string())
+            .collect(),
+        added_samples: next_samples
+            .difference(&prev_samples)
+            .map(|s| (*s).to_string())
+            .collect(),
+        removed_samples: prev_samples
+            .difference(&next_samples)
+            .map(|s| (*s).to_string())
+            .collect(),
+        channel_delta: next.channel_count_header as i32 - prev.channel_count_header as i32,
+        ppq_changed: (prev.ppq != next.ppq && prev.ppq > 0 && next.ppq > 0)
+            .then_some((prev.ppq, next.ppq)),
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlpInspection {
@@ -56,7 +129,12 @@ pub fn inspect_flp_bytes(data: &[u8]) -> Result<FlpInspection, AssetError> {
     }
     let dt_len = u32::from_le_bytes(data[dt_start + 4..dt_start + 8].try_into().unwrap()) as usize;
     let mut pos = dt_start + 8;
-    let end = pos.saturating_add(dt_len).min(data.len());
+    let Some(end) = pos.checked_add(dt_len) else {
+        return Err(AssetError::InvalidFlp("overflowing FLdt chunk".into()));
+    };
+    if end > data.len() {
+        return Err(AssetError::InvalidFlp("truncated FLdt chunk".into()));
+    }
 
     let mut fl_version = None;
     let mut plugins_set = BTreeSet::new();
@@ -67,32 +145,46 @@ pub fn inspect_flp_bytes(data: &[u8]) -> Result<FlpInspection, AssetError> {
         let ev = data[pos];
         pos += 1;
         if ev < 64 {
-            pos = pos.saturating_add(1);
+            if pos + 1 > end {
+                return Err(AssetError::InvalidFlp("truncated 1-byte event".into()));
+            }
+            pos += 1;
         } else if ev < 128 {
-            pos = pos.saturating_add(2);
+            if pos + 2 > end {
+                return Err(AssetError::InvalidFlp("truncated 2-byte event".into()));
+            }
+            pos += 2;
         } else if ev < 192 {
-            pos = pos.saturating_add(4);
+            if pos + 4 > end {
+                return Err(AssetError::InvalidFlp("truncated 4-byte event".into()));
+            }
+            pos += 4;
         } else {
             // Variable-length LEB128 data event.
             let mut len: usize = 0;
             let mut shift = 0u32;
+            let mut terminated = false;
             while pos < end {
                 let b = data[pos];
                 pos += 1;
                 len |= ((b & 0x7F) as usize) << shift;
                 if (b & 0x80) == 0 {
+                    terminated = true;
                     break;
                 }
                 shift += 7;
                 if shift > 28 {
-                    break;
+                    return Err(AssetError::InvalidFlp("overflowing LEB128 length".into()));
                 }
             }
+            if !terminated {
+                return Err(AssetError::InvalidFlp("unterminated LEB128 length".into()));
+            }
             let Some(next_pos) = pos.checked_add(len) else {
-                break;
+                return Err(AssetError::InvalidFlp("overflowing event length".into()));
             };
             if next_pos > end {
-                break;
+                return Err(AssetError::InvalidFlp("truncated variable-length event".into()));
             }
             let payload = &data[pos..next_pos];
             pos = next_pos;
@@ -134,7 +226,7 @@ pub fn inspect_flp_bytes(data: &[u8]) -> Result<FlpInspection, AssetError> {
                         }
                     }
                 }
-                EV_DATA_PLUGIN_PARAMS
+                EV_DATA_PLUGIN_PARAMS | EV_DATA_PLUGIN_STATE
                     if last_internal_plugin
                         .as_deref()
                         .is_some_and(|p| p.eq_ignore_ascii_case("Fruity Wrapper")) =>
@@ -462,5 +554,37 @@ mod tests {
         assert_eq!(report.missing_samples.len(), 2);
         assert!(!is_fl_version_26_2_or_newer("26.1.7"));
         assert!(is_fl_version_26_2_or_newer("26.2.0.5858"));
+    }
+
+    #[test]
+    fn rejects_truncated_flp_and_computes_semantic_diff() {
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(b"FLhd");
+        truncated.extend_from_slice(&6u32.to_le_bytes());
+        truncated.extend_from_slice(&[0, 0, 2, 0, 96, 0]);
+        truncated.extend_from_slice(b"FLdt");
+        truncated.extend_from_slice(&50u32.to_le_bytes());
+        truncated.extend_from_slice(&[199, 2, b'2', b'6']);
+        assert!(inspect_flp_bytes(&truncated).is_err());
+
+        let prev = FlpInspection {
+            fl_version: Some("26.2.0".into()),
+            ppq: 96,
+            channel_count_header: 4,
+            plugins: vec!["FL Keys".into()],
+            samples: vec!["Kick.wav".into()],
+        };
+        let next = FlpInspection {
+            fl_version: Some("26.2.0".into()),
+            ppq: 96,
+            channel_count_header: 6,
+            plugins: vec!["FL Keys".into(), "Serum 2".into()],
+            samples: vec!["Kick.wav".into(), "Snare.wav".into()],
+        };
+        let diff = diff_flp_inspections(&prev, &next);
+        let line = diff.summary_line().unwrap();
+        assert!(line.contains("+2 channel(s)"));
+        assert!(line.contains("Serum 2"));
+        assert!(line.contains("+1 sample(s)"));
     }
 }

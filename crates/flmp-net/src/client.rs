@@ -47,6 +47,8 @@ pub enum ClientCommand {
     CommitCheckpoint {
         checkpoint_rev: u64,
         base_hash: Option<[u8; 32]>,
+        parent_hash: Option<[u8; 32]>,
+        mirror_rev: u64,
         new_hash: [u8; 32],
         uncompressed_size: u64,
         summary: String,
@@ -90,6 +92,9 @@ pub enum ClientEvent {
         checkpoint_rev: u64,
         author: PeerId,
         base_hash: Option<[u8; 32]>,
+        parent_hash: Option<[u8; 32]>,
+        mirror_rev: u64,
+        is_fork: bool,
         new_hash: [u8; 32],
         uncompressed_size: u64,
         summary: String,
@@ -126,6 +131,8 @@ pub struct SessionClient {
     pub initial_peers: Vec<PeerInfo>,
     pub initial_baton: Option<PeerId>,
     pub initial_ops: Vec<LiveOp>,
+    pub initial_notes: Vec<NoteBatch>,
+    pub initial_head_checkpoint_hash: Option<[u8; 32]>,
     pub cmd_tx: mpsc::UnboundedSender<ClientCommand>,
     pub evt_rx: mpsc::UnboundedReceiver<ClientEvent>,
     endpoint: Endpoint,
@@ -219,6 +226,8 @@ impl SessionClient {
         mirror.load_snapshot(&snapshot);
         let initial_peers = snapshot.peers.clone();
         let initial_baton = snapshot.baton_holder;
+        let initial_notes = snapshot.notes.clone();
+        let initial_head_checkpoint_hash = snapshot.head_checkpoint_hash;
         let initial_ops: Vec<LiveOp> = mirror
             .entries()
             .into_iter()
@@ -380,6 +389,8 @@ impl SessionClient {
                             ClientCommand::CommitCheckpoint {
                                 checkpoint_rev,
                                 base_hash,
+                                parent_hash,
+                                mirror_rev,
                                 new_hash,
                                 uncompressed_size,
                                 summary,
@@ -397,6 +408,9 @@ impl SessionClient {
                                         summary,
                                         required_plugins,
                                         payload,
+                                        parent_hash,
+                                        mirror_rev,
+                                        is_fork: false,
                                     };
                                     tokio::spawn(async move {
                                         if let Err(err) = send_bulk_uni(&c, &bulk).await {
@@ -550,11 +564,17 @@ impl SessionClient {
                                 summary,
                                 required_plugins,
                                 payload,
+                                parent_hash,
+                                mirror_rev,
+                                is_fork,
                             } => {
                                 let _ = evt_tx.send(ClientEvent::CheckpointReceived {
                                     checkpoint_rev,
                                     author,
                                     base_hash,
+                                    parent_hash,
+                                    mirror_rev,
+                                    is_fork,
                                     new_hash,
                                     uncompressed_size,
                                     summary,
@@ -636,6 +656,8 @@ impl SessionClient {
             initial_peers,
             initial_baton,
             initial_ops,
+            initial_notes,
+            initial_head_checkpoint_hash,
             cmd_tx,
             evt_rx,
             endpoint,

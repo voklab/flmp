@@ -547,6 +547,12 @@ pub struct SnapshotState {
     pub baton_holder: Option<PeerId>,
     pub entries: Vec<(TargetId, OpValue)>,
     pub peers: Vec<PeerInfo>,
+    #[serde(default)]
+    pub notes: Vec<NoteBatch>,
+    #[serde(default)]
+    pub head_checkpoint_hash: Option<[u8; 32]>,
+    #[serde(default)]
+    pub project_generation: u64,
 }
 
 /// Content-addressed audio sample or owner-frozen stem announcement.
@@ -607,6 +613,12 @@ pub enum BulkStreamMsg {
         summary: String,
         required_plugins: Vec<String>,
         payload: Vec<u8>,
+        #[serde(default)]
+        parent_hash: Option<[u8; 32]>,
+        #[serde(default)]
+        mirror_rev: u64,
+        #[serde(default)]
+        is_fork: bool,
     },
     CasChunk {
         hash: [u8; 32],

@@ -289,6 +289,8 @@ async fn baton_checkpoint_delta_cas_stem_notes_and_fl26_2_gate() {
         .send(HostCommand::CommitCheckpoint {
             checkpoint_rev: delta.checkpoint_rev,
             base_hash: delta.base_hash,
+            parent_hash: None,
+            mirror_rev: 0,
             new_hash: delta.new_hash,
             uncompressed_size: delta.uncompressed_size,
             summary: delta.summary.clone(),
@@ -496,6 +498,8 @@ async fn online_probe_starter_project_delivery_and_baton_free_editor_share() {
         .send(HostCommand::CommitCheckpoint {
             checkpoint_rev: d1.checkpoint_rev,
             base_hash: d1.base_hash,
+            parent_hash: None,
+            mirror_rev: 0,
             new_hash: d1.new_hash,
             uncompressed_size: d1.uncompressed_size,
             summary: d1.summary,
@@ -563,6 +567,8 @@ async fn online_probe_starter_project_delivery_and_baton_free_editor_share() {
         .send(ClientCommand::CommitCheckpoint {
             checkpoint_rev: d2.checkpoint_rev,
             base_hash: d2.base_hash,
+            parent_hash: Some(d1.new_hash),
+            mirror_rev: 0,
             new_hash: d2.new_hash,
             uncompressed_size: d2.uncompressed_size,
             summary: d2.summary,
@@ -573,10 +579,14 @@ async fn online_probe_starter_project_delivery_and_baton_free_editor_share() {
 
     let mut host_got_bob_flp = false;
     for _ in 0..10 {
-        if let Ok(Some(HostEvent::CheckpointReceived { checkpoint_rev, .. })) =
-            timeout(Duration::from_secs(8), host.evt_rx.recv()).await
+        if let Ok(Some(HostEvent::CheckpointReceived {
+            checkpoint_rev,
+            is_fork,
+            ..
+        })) = timeout(Duration::from_secs(8), host.evt_rx.recv()).await
             && checkpoint_rev == 2
         {
+            assert!(!is_fork, "descendant checkpoint with matching parent_hash must not be a fork");
             host_got_bob_flp = true;
             break;
         }
