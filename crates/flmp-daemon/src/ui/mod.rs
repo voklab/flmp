@@ -164,6 +164,7 @@ struct FlmpApp {
     confirming_revert: bool,
     confirming_leave: bool,
     confirming_uninstall: bool,
+    scroll_to_uninstall_frames: u8,
     toast: Option<(String, Instant)>,
 }
 
@@ -201,6 +202,7 @@ impl FlmpApp {
             confirming_revert: false,
             confirming_leave: false,
             confirming_uninstall: false,
+            scroll_to_uninstall_frames: 0,
             toast: None,
         }
     }
@@ -272,6 +274,7 @@ impl eframe::App for FlmpApp {
             self.last_mode_tag = cur_mode_tag;
             if cur_mode_tag > 0 {
                 self.confirming_uninstall = false;
+                self.scroll_to_uninstall_frames = 0;
             }
         }
 
@@ -474,8 +477,11 @@ impl eframe::App for FlmpApp {
 
         // Adaptive frame pacing: full 60-120Hz during transitions/toasts, lightweight 30Hz ambient
         // breathing while focused, and ultra-quiet 4Hz when unfocused so FL Studio gets 100% DSP CPU.
-        let actively_animating =
-            mode_raw < 1.0 || tab_raw < 1.0 || banner_raw < 1.0 || self.toast.is_some();
+        let actively_animating = mode_raw < 1.0
+            || tab_raw < 1.0
+            || banner_raw < 1.0
+            || self.toast.is_some()
+            || self.scroll_to_uninstall_frames > 0;
         if actively_animating {
             ui.ctx().request_repaint();
         } else if window_focused {
@@ -685,6 +691,9 @@ impl FlmpApp {
                         .clicked()
                 {
                     self.confirming_uninstall = !self.confirming_uninstall;
+                    if self.confirming_uninstall {
+                        self.scroll_to_uninstall_frames = 2;
+                    }
                 }
                 if let Some(rb) = &snap.rollback_info {
                     if self.confirming_revert {
@@ -854,6 +863,9 @@ impl FlmpApp {
                         .clicked()
                 {
                     self.confirming_uninstall = !self.confirming_uninstall;
+                    if self.confirming_uninstall {
+                        self.scroll_to_uninstall_frames = 2;
+                    }
                 }
             },
         );

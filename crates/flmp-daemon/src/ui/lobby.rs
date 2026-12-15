@@ -420,6 +420,7 @@ impl FlmpApp {
         });
         if self.confirming_uninstall {
             ui.add_space(10.0);
+            let card_top = ui.cursor().min.y;
             tinted_glass_card(ui, Color32::from_rgb(239, 68, 68), |ui| {
                 section_heading(ui, "Uninstall FLMP?", None);
                 ui.add_space(4.0);
@@ -446,13 +447,29 @@ impl FlmpApp {
                 ui.horizontal_wrapped(|ui| {
                     if danger_compact_button(ui, "Uninstall & Quit").clicked() {
                         self.confirming_uninstall = false;
+                        self.scroll_to_uninstall_frames = 0;
                         self.controller.send(UiAction::UninstallApp);
                     }
                     if ghost_compact_button(ui, "Cancel").clicked() {
                         self.confirming_uninstall = false;
+                        self.scroll_to_uninstall_frames = 0;
                     }
                 });
             });
+            ui.add_space(6.0);
+            if self.scroll_to_uninstall_frames > 0 {
+                let card_rect = Rect::from_min_max(
+                    Pos2::new(ui.min_rect().left(), card_top),
+                    Pos2::new(ui.min_rect().right(), ui.cursor().min.y),
+                );
+                ui.scroll_to_rect_animation(
+                    card_rect,
+                    Some(Align::BOTTOM),
+                    egui::style::ScrollAnimation::duration(0.28),
+                );
+                self.scroll_to_uninstall_frames -= 1;
+                ui.ctx().request_repaint();
+            }
         }
     }
 
