@@ -346,8 +346,10 @@
 
   function setupScrollChoreography() {
     const topbar = document.getElementById("topbar");
+    const stageWrap = document.querySelector(".stage-wrap");
     const stageFrame = document.getElementById("stage-frame");
     const navLinks = Array.from(document.querySelectorAll(".nav-links a[href^='#']"));
+    const allAnchorLinks = Array.from(document.querySelectorAll(".topbar a[href^='#']"));
     const sections = navLinks
       .map((link) => ({
         link,
@@ -365,6 +367,52 @@
     window.addEventListener("resize", measureSections, { passive: true });
 
     const reduced = prefersReducedMotion();
+
+    // Smart centered anchor scrolling: fits & centers sections cleanly below the sticky header
+    allAnchorLinks.forEach((link) => {
+      link.addEventListener("click", (event) => {
+        const href = link.getAttribute("href");
+        if (!href || !href.startsWith("#")) return;
+        const target = document.querySelector(href);
+        if (!target) return;
+
+        event.preventDefault();
+        const headerH = topbar ? topbar.offsetHeight : 64;
+        const availH = Math.max(320, window.innerHeight - headerH);
+
+        let destY;
+        if (href === "#download") {
+          destY = 0;
+        } else if (href === "#interface" && stageFrame && window.innerWidth > 960) {
+          // Scroll directly to the aligned resting position where the sticky Start Page locks beside the text
+          const grid = target.querySelector(".overview-grid") || target;
+          const gridTop = grid.getBoundingClientRect().top + window.scrollY;
+          const stageH = stageFrame.offsetHeight;
+          const alignedTop = gridTop + Math.max(0, grid.offsetHeight - stageH);
+          if (stageH <= availH - 28) {
+            destY = alignedTop - headerH - (availH - stageH) / 2;
+          } else {
+            destY = alignedTop - headerH - 20;
+          }
+        } else {
+          const rect = target.getBoundingClientRect();
+          const elTop = rect.top + window.scrollY;
+          const elH = target.offsetHeight;
+          if (elH <= availH - 28) {
+            destY = elTop - headerH - (availH - elH) / 2;
+          } else {
+            destY = elTop - headerH - 24;
+          }
+        }
+
+        destY = Math.max(0, Math.round(destY));
+        window.scrollTo({ top: destY, behavior: reduced ? "auto" : "smooth" });
+        if (history.replaceState) {
+          history.replaceState(null, "", href === "#download" ? window.location.pathname : href);
+        }
+      });
+    });
+
     const revealEls = Array.from(document.querySelectorAll("[data-reveal]"));
 
     if (!reduced && "IntersectionObserver" in window) {
@@ -408,7 +456,7 @@
       }
 
       if (sections.length > 0) {
-        const probeY = y + 170;
+        const probeY = y + Math.min(260, window.innerHeight * 0.35);
         let current = sections[0];
         for (const entry of sections) {
           if (entry.top <= probeY) current = entry;
@@ -418,15 +466,22 @@
         });
       }
 
-      if (stageFrame && !reduced) {
-        const rect = stageFrame.getBoundingClientRect();
+      // Smooth upward glide into the sticky lock point below the header, then crisp 1:1 lock
+      if (stageWrap && stageFrame && !reduced && window.innerWidth > 960) {
+        const rect = stageWrap.getBoundingClientRect();
         const vh = window.innerHeight || 800;
-        if (rect.top < vh && rect.bottom > 0) {
-          const progress = Math.min(1, Math.max(0, (vh - rect.top) / (vh * 0.72)));
-          const scale = 0.98 + 0.02 * progress;
-          const translateY = (1 - progress) * 12;
+        const lockTop = 84;
+        if (rect.top <= lockTop + 2) {
+          stageFrame.style.transform = "";
+        } else if (rect.top < vh) {
+          const progress = Math.min(1, Math.max(0, (vh - rect.top) / Math.max(1, vh - lockTop)));
+          const eased = 1 - Math.pow(1 - progress, 2);
+          const translateY = (1 - eased) * 28;
+          const scale = 0.975 + 0.025 * eased;
           stageFrame.style.transform = `translate3d(0, ${translateY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
         }
+      } else if (stageFrame) {
+        stageFrame.style.transform = "";
       }
     }
 

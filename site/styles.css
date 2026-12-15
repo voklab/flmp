@@ -58,7 +58,7 @@ body {
   min-height: 100vh;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
-  overflow-x: hidden;
+  overflow-x: clip;
   position: relative;
 }
 
@@ -1041,19 +1041,26 @@ p code,
   max-width: 56ch;
 }
 
-/* Single Clean Overview + Expandable Visual Guide Drawer */
+/* Single Clean Overview + Apple-Style Sticky Scroll Lock + Expandable Visual Guide */
 .overview-grid {
   display: grid;
   grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
   gap: 56px;
-  align-items: center;
+  align-items: start;
+}
+
+.stage-wrap {
+  position: sticky;
+  top: 84px;
 }
 
 .overview-copy {
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 26px;
   min-width: 0;
+  padding-top: 320px;
+  padding-bottom: 80px;
 }
 
 .overview-points {
@@ -1090,8 +1097,20 @@ p code,
 }
 
 .stage-frame-single {
-  max-width: 420px;
+  width: fit-content;
+  max-width: min(410px, 100%);
   margin: 0 auto;
+}
+
+.stage-frame-single .media-button {
+  width: auto;
+}
+
+.stage-frame-single .media-button img {
+  width: auto;
+  max-width: 100%;
+  max-height: min(670px, calc(100dvh - 156px));
+  height: auto;
 }
 
 .stage-frame {
@@ -1248,10 +1267,10 @@ p code,
 
 /* How It Works: Simplified FLMP-Palette Architecture Diagram */
 .arch-card {
-  padding: 28px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
 }
 
 .arch-flow {
@@ -1801,7 +1820,7 @@ html.anim-ready [data-reveal] {
 
 html.anim-ready [data-reveal].is-visible {
   opacity: 1;
-  transform: translate3d(0, 0, 0) scale(1);
+  transform: none;
 }
 
 /* Responsive Breakpoints */
@@ -1821,6 +1840,20 @@ html.anim-ready [data-reveal].is-visible {
   .hero-grid,
   .overview-grid {
     gap: 32px;
+  }
+
+  .stage-wrap {
+    position: static;
+  }
+
+  .overview-copy {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .stage-frame-single .media-button img {
+    max-height: none;
+    width: 100%;
   }
 
   .notes-grid {
