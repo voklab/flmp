@@ -60,22 +60,14 @@ pub fn run_desktop_ui(
     daemon_port: String,
     fl_port: String,
 ) -> anyhow::Result<()> {
-    let running_in_macos_bundle = cfg!(target_os = "macos")
-        && std::env::current_exe()
-            .ok()
-            .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
-
-    let mut viewport = egui::ViewportBuilder::default()
+    // Always attach our 512x512 hi-DPI runtime icon (including inside macOS `.app` bundles) so
+    // the Dock & Cmd+Tab switcher show our FlowLink logo even if macOS IconServices cached an
+    // older/quarantined placeholder icon.
+    let viewport = egui::ViewportBuilder::default()
         .with_title("FLMP — FlowLink MultiPlayer")
         .with_inner_size([484.0, 784.0])
-        .with_min_inner_size([336.0, 460.0]);
-
-    // Inside a macOS `.app` bundle, let macOS render the native 1024x1024 multi-resolution
-    // `FLMP.icns` Dock & App-Switcher icon directly; everywhere else (Windows 11, Linux,
-    // and unbundled `cargo run`) attach our 512x512 hi-DPI runtime icon.
-    if !running_in_macos_bundle {
-        viewport = viewport.with_icon(Arc::new(build_window_icon()));
-    }
+        .with_min_inner_size([336.0, 460.0])
+        .with_icon(Arc::new(build_window_icon()));
 
     let options = eframe::NativeOptions {
         viewport,
@@ -104,6 +96,19 @@ fn apply_liquid_glass_theme(ctx: &egui::Context) {
     style.spacing.item_spacing = Vec2::new(8.0, 8.0);
     style.spacing.button_padding = Vec2::new(11.0, 6.5);
     style.spacing.interact_size.y = 30.0;
+
+    // Non-floating slim scrollbar pushed right of the cards (zero overlap) and calm,
+    // non-springy scroll physics (no aggressive rubber-band overscroll).
+    let mut scroll = egui::style::ScrollStyle::solid();
+    scroll.floating = false;
+    scroll.bar_width = 5.0;
+    scroll.bar_inner_margin = 9.0;
+    scroll.bar_outer_margin = 1.0;
+    scroll.handle_min_length = 28.0;
+    scroll.kinetic.rubber_band = false;
+    scroll.kinetic.decay_time = 0.10;
+    scroll.kinetic.stop_distance = 1.5;
+    style.spacing.scroll = scroll;
 
     let mut visuals = egui::Visuals::dark();
     visuals.window_fill = BG_CANVAS;
@@ -309,10 +314,17 @@ impl eframe::App for FlmpApp {
         let win_h = ui.ctx().content_rect().height();
         let pad_x: i8 = if win_w < 420.0 { 12 } else { 18 };
         let pad_y: i8 = if win_h < 600.0 { 12 } else { 16 };
+        // Keep the right panel margin slim so the solid scrollbar sits close to the window's
+        // right edge while cards keep balanced breathing room on both left and right.
+        let right_edge_pad: i8 = 4;
+        let header_right_pad: i8 = (pad_x - right_edge_pad).max(0);
 
-        let panel_frame = egui::Frame::NONE
-            .fill(BG_CANVAS)
-            .inner_margin(Margin::symmetric(pad_x, pad_y));
+        let panel_frame = egui::Frame::NONE.fill(BG_CANVAS).inner_margin(Margin {
+            left: pad_x,
+            right: right_edge_pad,
+            top: pad_y,
+            bottom: pad_y,
+        });
 
         egui::CentralPanel::default()
             .frame(panel_frame)
@@ -329,106 +341,119 @@ impl eframe::App for FlmpApp {
                     session_flash,
                 );
 
-                self.render_header(ui, &snap);
-                ui.add_space(12.0);
+                egui::Frame::NONE
+                    .inner_margin(Margin {
+                        left: 0,
+                        right: header_right_pad,
+                        top: 0,
+                        bottom: 0,
+                    })
+                    .show(ui, |ui| {
+                        self.render_header(ui, &snap);
+                        ui.add_space(12.0);
 
-                let banner_offset = Vec2::new(0.0, (1.0 - banner_ease) * -7.0);
-                let banner_alpha = 0.25 + 0.75 * banner_ease;
+                        let banner_offset = Vec2::new(0.0, (1.0 - banner_ease) * -7.0);
+                        let banner_alpha = 0.25 + 0.75 * banner_ease;
 
-                if let UpdateState::Updating { stage } = &snap.update_state {
-                    tinted_glass_card(ui, ACCENT_EMERALD, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            paint_loading_spinner(ui, 20.0, ACCENT_EMERALD);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                truncated_label(
-                                    ui,
-                                    RichText::new("Updating FLMP")
-                                        .strong()
-                                        .size(13.0)
-                                        .color(TEXT_PRIMARY),
-                                );
-                                wrapped_label(
-                                    ui,
-                                    RichText::new(format!(
-                                        "{stage} FLMP will restart automatically when ready."
-                                    ))
-                                    .size(11.5)
-                                    .color(TEXT_SECONDARY),
-                                );
+                        if let UpdateState::Updating { stage } = &snap.update_state {
+                            tinted_glass_card(ui, ACCENT_EMERALD, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    paint_loading_spinner(ui, 20.0, ACCENT_EMERALD);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        truncated_label(
+                                            ui,
+                                            RichText::new("Updating FLMP")
+                                                .strong()
+                                                .size(13.0)
+                                                .color(TEXT_PRIMARY),
+                                        );
+                                        wrapped_label(
+                                            ui,
+                                            RichText::new(format!(
+                                                "{stage} FLMP will restart automatically when ready."
+                                            ))
+                                            .size(11.5)
+                                            .color(TEXT_SECONDARY),
+                                        );
+                                    });
+                                });
                             });
-                        });
-                    });
-                    ui.add_space(10.0);
-                } else if matches!(snap.update_state, UpdateState::Reverting) {
-                    tinted_glass_card(ui, DOT_AMBER, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            paint_loading_spinner(ui, 20.0, DOT_AMBER);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                truncated_label(
-                                    ui,
-                                    RichText::new("Reverting FLMP")
-                                        .strong()
-                                        .size(13.0)
-                                        .color(TEXT_PRIMARY),
-                                );
-                                wrapped_label(
-                                    ui,
-                                    RichText::new(
-                                        "Restoring previous working version and restarting...",
-                                    )
-                                    .size(11.5)
-                                    .color(TEXT_SECONDARY),
-                                );
+                            ui.add_space(10.0);
+                        } else if matches!(snap.update_state, UpdateState::Reverting) {
+                            tinted_glass_card(ui, DOT_AMBER, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    paint_loading_spinner(ui, 20.0, DOT_AMBER);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        truncated_label(
+                                            ui,
+                                            RichText::new("Reverting FLMP")
+                                                .strong()
+                                                .size(13.0)
+                                                .color(TEXT_PRIMARY),
+                                        );
+                                        wrapped_label(
+                                            ui,
+                                            RichText::new(
+                                                "Restoring previous working version and restarting...",
+                                            )
+                                            .size(11.5)
+                                            .color(TEXT_SECONDARY),
+                                        );
+                                    });
+                                });
                             });
-                        });
-                    });
-                    ui.add_space(10.0);
-                }
+                            ui.add_space(10.0);
+                        }
 
-                if let Some(err) = &snap.error_banner {
-                    let mut clear = false;
-                    animate_slide_scope(ui, banner_offset, banner_alpha, |ui| {
-                        if glass_banner(ui, Color32::from_rgb(239, 68, 68), err, true, None) {
-                            clear = true;
+                        if let Some(err) = &snap.error_banner {
+                            let mut clear = false;
+                            animate_slide_scope(ui, banner_offset, banner_alpha, |ui| {
+                                if glass_banner(ui, Color32::from_rgb(239, 68, 68), err, true, None)
+                                {
+                                    clear = true;
+                                }
+                            });
+                            if clear {
+                                self.controller.send(UiAction::ClearErrorBanner);
+                            }
+                            ui.add_space(10.0);
+                        }
+                        if let Some(info) = &snap.status_banner {
+                            let mut clear = false;
+                            animate_slide_scope(ui, banner_offset, banner_alpha, |ui| {
+                                if glass_banner(ui, DOT_ONLINE, info, true, None) {
+                                    clear = true;
+                                }
+                            });
+                            if clear {
+                                self.controller.send(UiAction::ClearStatusBanner);
+                            }
+                            ui.add_space(10.0);
+                        }
+                        if let Some((msg, at)) = &self.toast {
+                            let elapsed_ms = at.elapsed().as_secs_f32() * 1000.0;
+                            let enter_t = ease_out_cubic((elapsed_ms / 180.0).clamp(0.0, 1.0));
+                            let exit_t =
+                                ((TOAST_DURATION_MS as f32 - elapsed_ms) / 220.0).clamp(0.0, 1.0);
+                            let toast_alpha = enter_t.min(exit_t);
+                            let toast_y = (1.0 - enter_t) * -8.0 + (1.0 - exit_t) * -4.0;
+                            let remain =
+                                (1.0 - elapsed_ms / (TOAST_DURATION_MS as f32)).clamp(0.0, 1.0);
+                            let msg_owned = msg.clone();
+                            animate_slide_scope(ui, Vec2::new(0.0, toast_y), toast_alpha, |ui| {
+                                glass_banner(ui, ACCENT_EMERALD, &msg_owned, false, Some(remain));
+                            });
+                            ui.add_space(10.0);
                         }
                     });
-                    if clear {
-                        self.controller.send(UiAction::ClearErrorBanner);
-                    }
-                    ui.add_space(10.0);
-                }
-                if let Some(info) = &snap.status_banner {
-                    let mut clear = false;
-                    animate_slide_scope(ui, banner_offset, banner_alpha, |ui| {
-                        if glass_banner(ui, DOT_ONLINE, info, true, None) {
-                            clear = true;
-                        }
-                    });
-                    if clear {
-                        self.controller.send(UiAction::ClearStatusBanner);
-                    }
-                    ui.add_space(10.0);
-                }
-                if let Some((msg, at)) = &self.toast {
-                    let elapsed_ms = at.elapsed().as_secs_f32() * 1000.0;
-                    let enter_t = ease_out_cubic((elapsed_ms / 180.0).clamp(0.0, 1.0));
-                    let exit_t = ((TOAST_DURATION_MS as f32 - elapsed_ms) / 220.0).clamp(0.0, 1.0);
-                    let toast_alpha = enter_t.min(exit_t);
-                    let toast_y = (1.0 - enter_t) * -8.0 + (1.0 - exit_t) * -4.0;
-                    let remain = (1.0 - elapsed_ms / (TOAST_DURATION_MS as f32)).clamp(0.0, 1.0);
-                    let msg_owned = msg.clone();
-                    animate_slide_scope(ui, Vec2::new(0.0, toast_y), toast_alpha, |ui| {
-                        glass_banner(ui, ACCENT_EMERALD, &msg_owned, false, Some(remain));
-                    });
-                    ui.add_space(10.0);
-                }
 
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
+                    .wheel_scroll_multiplier(Vec2::new(1.0, 0.45))
                     .show(ui, |ui| {
                         let scroll_w = ui.available_width().min(panel_w);
                         ui.set_max_width(scroll_w);

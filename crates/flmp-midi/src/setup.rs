@@ -384,10 +384,11 @@ pub fn find_fl_starter_template(fl_install_path: Option<&Path>) -> Option<PathBu
     let templates_root = target.parent()?.join("Data").join("Templates");
 
     for rel in [
+        Path::new("Minimal").join("Empty").join("Empty.flp"),
+        Path::new("Empty").join("Empty.flp"),
         Path::new("Minimal")
             .join("Basic with limiter")
             .join("Basic with limiter.flp"),
-        Path::new("Empty").join("Empty.flp"),
     ] {
         let candidate = templates_root.join(rel);
         if candidate.is_file() {

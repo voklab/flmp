@@ -484,10 +484,11 @@ impl SessionRuntime {
                 (self.repaint)();
             }
             UiAction::ArmLiveSyncOnCurrentProject => {
-                if matches!(self.active_net, ActiveNet::Client(_)) && !self.sync_phase.is_live() {
+                if !matches!(self.active_net, ActiveNet::None) && !self.sync_phase.is_live() {
                     self.sync_phase = SyncPhase::Live;
                     self.loading_started_at = None;
                     self.local_generation = self.session_generation;
+                    self.session_topology = self.local_topology;
                     {
                         let mut v = self.view.lock().unwrap();
                         v.awaiting_project_load = false;
@@ -495,11 +496,19 @@ impl SessionRuntime {
                         v.local_structure_dirty = None;
                         v.push_log("Live sync enabled for currently open FL project.");
                     }
-                    if let ActiveNet::Client(c) = &self.active_net {
-                        let _ = c
-                            .cmd_tx
-                            .send(ClientCommand::ConfirmLocalGeneration(self.local_generation));
-                        let _ = c.cmd_tx.send(ClientCommand::RequestSnapshot);
+                    match &self.active_net {
+                        ActiveNet::Client(c) => {
+                            let _ = c
+                                .cmd_tx
+                                .send(ClientCommand::ConfirmLocalGeneration(self.local_generation));
+                            let _ = c.cmd_tx.send(ClientCommand::RequestSnapshot);
+                        }
+                        ActiveNet::Host(h) => {
+                            if let Some(topo) = self.local_topology {
+                                let _ = h.cmd_tx.send(HostCommand::UpdateTopology(topo));
+                            }
+                        }
+                        ActiveNet::None => {}
                     }
                     (self.repaint)();
                 }
@@ -1068,15 +1077,27 @@ impl SessionRuntime {
                 if already_fl_connected && let Some(b) = &self.bridge {
                     b.request_full_sync();
                     if created_starter && let Some(starter) = auto_open_proj.clone() {
-                        let fl_p_opt = fl_pref.clone();
-                        tokio::task::spawn_blocking(move || {
-                            if let Some(fl_p) = fl_p_opt
-                                .filter(|p| p.exists())
-                                .or_else(detect_fl_studio_path)
-                            {
-                                let _ = launch_fl_studio(&fl_p, Some(&starter));
-                            }
-                        });
+                        #[cfg(target_os = "macos")]
+                        {
+                            let fl_p_opt = fl_pref.clone();
+                            tokio::task::spawn_blocking(move || {
+                                if let Some(fl_p) = fl_p_opt
+                                    .filter(|p| p.exists())
+                                    .or_else(detect_fl_studio_path)
+                                {
+                                    let _ = launch_fl_studio(&fl_p, Some(&starter));
+                                }
+                            });
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let _ = starter;
+                            let mut v = self.view.lock().unwrap();
+                            v.status_banner = Some(
+                                "Empty starter beat ready — click 'Open in FL' (or press Ctrl+S in FL to sync your beat)."
+                                    .into(),
+                            );
+                        }
                     }
                 } else if !already_fl_connected
                     && !mock_fl

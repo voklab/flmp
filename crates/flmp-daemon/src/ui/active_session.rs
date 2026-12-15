@@ -266,6 +266,25 @@ impl FlmpApp {
                 section_heading(ui, "Out of Step — Channel Knobs Paused", None);
                 ui.add_space(4.0);
                 wrapped_label(ui, RichText::new(reason).size(12.0).color(TEXT_SECONDARY));
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if snap.can_edit()
+                        && snap.quarantined_checkpoints.is_empty()
+                        && snap.active_project_path.is_some()
+                        && snap.fl_connected
+                        && accent_compact_button(ui, "Sync New Sounds", true).clicked()
+                    {
+                        self.controller.send(UiAction::SyncStructureNow);
+                    }
+                    if ghost_compact_button(ui, "Reconnect Live Sync")
+                        .on_hover_text(
+                            "Resume Channel Rack & plugin knob sync on your currently open FL Studio project",
+                        )
+                        .clicked()
+                    {
+                        self.controller.send(UiAction::ArmLiveSyncOnCurrentProject);
+                    }
+                });
             });
         } else if snap.awaiting_project_load {
             ui.add_space(12.0);
