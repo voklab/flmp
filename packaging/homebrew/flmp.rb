@@ -5,7 +5,7 @@ cask "flmp" do
   url "https://github.com/voklab/flmp/releases/download/v#{version}/FLMP-macos-arm64.dmg"
   name "FLMP (FlowLink MultiPlayer)"
   desc "Real-time peer-to-peer multiplayer collaboration for FL Studio"
-  homepage "https://github.com/voklab/flmp"
+  homepage "https://flmp.app"
 
   depends_on arch: :arm64
   depends_on macos: ">= :sonoma"

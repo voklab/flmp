@@ -114,7 +114,7 @@ jobs:
             url "https://github.com/voklab/flmp/releases/download/${RELEASE_TAG}/FLMP-macos-arm64.dmg"
             name "FLMP (FlowLink MultiPlayer)"
             desc "Real-time peer-to-peer multiplayer collaboration for FL Studio"
-            homepage "https://github.com/voklab/flmp"
+            homepage "https://flmp.app"
 
             depends_on arch: :arm64
             depends_on macos: ">= :sonoma"
@@ -126,7 +126,7 @@ jobs:
           {
             "version": "${VER}",
             "description": "FLMP (FlowLink MultiPlayer): Real-time peer-to-peer multiplayer collaboration for FL Studio",
-            "homepage": "https://github.com/voklab/flmp",
+            "homepage": "https://flmp.app",
             "license": "MIT OR Apache-2.0",
             "architecture": {
               "64bit": {
@@ -149,8 +149,9 @@ jobs:
           generate_release_notes: true
           body: |
             ### Download FLMP (FlowLink MultiPlayer)
-            - **Windows 11 (25H2+):** Download **`FLMP-windows-x64.zip`**, extract the `FLMP` folder anywhere, and open **`FLMP.exe`** *(checksum in `FLMP-windows-x64.zip.sha256`; Scoop manifest in `flmp.json`)*.
+            Website & quick guide: **https://flmp.app**
             - **macOS 14+ (Apple Silicon):** Download **`FLMP-macos-arm64.dmg`**, drag **`FLMP`** to **Applications**, and open it *(checksum in `FLMP-macos-arm64.dmg.sha256`; Homebrew Cask in `flmp.rb`)*.
+            - **Windows 11 (25H2+):** Download **`FLMP-windows-x64.zip`**, extract the `FLMP` folder anywhere, and open **`FLMP.exe`** *(checksum in `FLMP-windows-x64.zip.sha256`; Scoop manifest in `flmp.json`)*.
             - Requires **FL Studio 2026.2 or newer**.
             - *Note:* Community builds are unsigned open-source previews (not yet Authenticode or Apple Developer ID notarized). Verify the `.sha256` checksum from this page if your OS prompts on first launch.
           files: |

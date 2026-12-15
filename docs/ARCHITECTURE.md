@@ -1,6 +1,6 @@
 # FLMP: Visual Architecture & Developer Guide
 
-This document visualizes how **FLMP (FlowLink MultiPlayer)** connects local FL Studio instances peer-to-peer without cloud servers or DAW patching, and covers local paths, CLI commands, and building from source. For end-user installation and visual click guides, see [README.md](../README.md).
+This document visualizes how **FLMP (FlowLink MultiPlayer)** connects local FL Studio instances peer-to-peer without cloud servers or DAW patching, and covers local paths, CLI commands, and building from source. For end-user installation and visual click guides, see [flmp.app](https://flmp.app) or [README.md](../README.md).
 
 ---
 
@@ -9,6 +9,7 @@ This document visualizes how **FLMP (FlowLink MultiPlayer)** connects local FL S
 Each producer runs FL Studio locally. FLMP bridges FL Studio's official Python scripting interface to a peer-to-peer QUIC mesh (`iroh 1.7`) with end-to-end TLS encryption pinned to the host's Ed25519 identity key.
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'darkMode': true, 'background': '#09090b', 'primaryColor': '#18181b', 'primaryTextColor': '#f5f5f7', 'primaryBorderColor': '#3f3f46', 'lineColor': '#52525b', 'textColor': '#f5f5f7', 'clusterBkg': '#111114', 'clusterBorder': '#27272a', 'edgeLabelBackground': '#111114'}}}%%
 flowchart TB
     subgraph HostPC["Host Machine (Windows 11 or macOS)"]
         HFL["FL Studio 2026.2+"]
@@ -43,6 +44,20 @@ flowchart TB
     DIRECT <==>|"Zero Cloud Storage"| GAPP
     HAPP -.->|"Optional Internet Mode"| RELAY
     RELAY -.->|"Encrypted Packets Only"| GAPP
+
+    classDef carbon fill:#18181b,stroke:#3f3f46,stroke-width:1.2px,color:#f5f5f7
+    classDef emerald fill:#0d2820,stroke:#10b981,stroke-width:1.5px,color:#ecfdf5
+    classDef violet fill:#1e192d,stroke:#a78bfa,stroke-width:1.4px,color:#ede9fe
+    classDef amber fill:#27200e,stroke:#eab308,stroke-width:1.4px,color:#fef9c3
+
+    class HFL,GFL,HSTORE,GSTORE carbon
+    class HPY,GPY,HMIDI,GMIDI violet
+    class HAPP,GAPP,DIRECT emerald
+    class RELAY amber
+
+    style HostPC fill:#111114,stroke:#27272a,color:#f5f5f7
+    style GuestPC fill:#111114,stroke:#27272a,color:#f5f5f7
+    style Net fill:#0b1f1a,stroke:#10b981,color:#6ee7b7
 ```
 
 ---
@@ -52,6 +67,7 @@ flowchart TB
 FL Studio exposes different capabilities for live parameters, Piano Roll notes, and full project files. FLMP automatically routes each kind of edit through the fastest safe tier:
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'darkMode': true, 'background': '#09090b', 'primaryColor': '#18181b', 'primaryTextColor': '#f5f5f7', 'primaryBorderColor': '#3f3f46', 'lineColor': '#52525b', 'textColor': '#f5f5f7', 'clusterBkg': '#111114', 'clusterBorder': '#27272a', 'edgeLabelBackground': '#111114'}}}%%
 flowchart LR
     EDIT["Producer Edit in FL Studio"] --> T1
     EDIT --> T2
@@ -83,6 +99,20 @@ flowchart LR
     T2C --> PEERS
     T3B --> PEERS
     T3C --> PEERS
+
+    classDef carbon fill:#18181b,stroke:#52525b,stroke-width:1.2px,color:#f5f5f7
+    classDef emerald fill:#0d2820,stroke:#10b981,stroke-width:1.5px,color:#ecfdf5
+    classDef violet fill:#1e192d,stroke:#a78bfa,stroke-width:1.4px,color:#ede9fe
+    classDef platinum fill:#1f1f24,stroke:#a1a1aa,stroke-width:1.3px,color:#f5f5f7
+
+    class EDIT,PEERS carbon
+    class T1A,T1B,T1C emerald
+    class T2A,T2B,T2C violet
+    class T3A,T3B,T3C platinum
+
+    style T1 fill:#0b1f1a,stroke:#10b981,color:#6ee7b7
+    style T2 fill:#171326,stroke:#a78bfa,color:#ddd6fe
+    style T3 fill:#151519,stroke:#71717a,color:#e4e4e7
 ```
 
 ---
@@ -92,6 +122,7 @@ flowchart LR
 From starting a session to editing knobs live and sharing a saved `.flp` checkpoint:
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'darkMode': true, 'background': '#09090b', 'actorBkg': '#18181b', 'actorBorder': '#10b981', 'actorTextColor': '#f5f5f7', 'actorLineColor': '#3f3f46', 'signalColor': '#34d399', 'signalTextColor': '#f5f5f7', 'noteBkgColor': '#0d2820', 'noteBorderColor': '#10b981', 'noteTextColor': '#ecfdf5', 'labelBoxBkgColor': '#18181b', 'labelBoxBorderColor': '#3f3f46', 'labelTextColor': '#f5f5f7', 'activationBkgColor': '#1f1f24', 'activationBorderColor': '#34d399'}}}%%
 sequenceDiagram
     participant HFL as Host FL Studio
     participant H as Host FLMP
@@ -127,6 +158,7 @@ sequenceDiagram
 FLMP treats every network peer, invite ticket, `.flp` payload, and audio file as untrusted until verified:
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'darkMode': true, 'background': '#09090b', 'primaryColor': '#18181b', 'primaryTextColor': '#f5f5f7', 'primaryBorderColor': '#3f3f46', 'lineColor': '#52525b', 'textColor': '#f5f5f7', 'clusterBkg': '#111114', 'clusterBorder': '#27272a', 'edgeLabelBackground': '#111114'}}}%%
 flowchart TD
     NET["Untrusted Network Traffic"] --> TLS["iroh Raw-Public-Key TLS (Pinned Host EndpointId)"]
     TLS --> AUTH["Constant-Time Role Secret Check (Producer vs Listen-Only)"]
@@ -146,6 +178,18 @@ flowchart TD
         CAS --> ALLOW["Strict Audio Extension Allowlist (.wav/.flac/.ogg/.mp3/.aif/.m4a)"]
         ALLOW --> NOCLOBBER["Reject Path Traversal/ADS + Non-Clobbering Atomic Write"]
     end
+
+    classDef amber fill:#27200e,stroke:#eab308,stroke-width:1.4px,color:#fef9c3
+    classDef emerald fill:#0d2820,stroke:#10b981,stroke-width:1.5px,color:#ecfdf5
+    classDef violet fill:#1e192d,stroke:#a78bfa,stroke-width:1.4px,color:#ede9fe
+    classDef carbon fill:#18181b,stroke:#52525b,stroke-width:1.2px,color:#f5f5f7
+
+    class NET,QUAR amber
+    class TLS,AUTH,ENGINE,GATE,NOCLOBBER emerald
+    class LIMITS,MAGIC,PREFLIGHT,CAS,ALLOW violet
+
+    style FLPCheck fill:#151519,stroke:#eab308,color:#fef08a
+    style AudioCheck fill:#0b1f1a,stroke:#10b981,color:#6ee7b7
 ```
 
 ---
@@ -155,6 +199,7 @@ flowchart TD
 FLMP avoids third-party virtual MIDI drivers on both operating systems:
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'darkMode': true, 'background': '#09090b', 'primaryColor': '#18181b', 'primaryTextColor': '#f5f5f7', 'primaryBorderColor': '#3f3f46', 'lineColor': '#52525b', 'textColor': '#f5f5f7', 'clusterBkg': '#111114', 'clusterBorder': '#27272a', 'edgeLabelBackground': '#111114'}}}%%
 flowchart LR
     subgraph WIN["Windows 11 (25H2+)"]
         WDAEMON["flmp-daemon"] <-->|"midir"| WPORTA["Windows MIDI Services Loopback A (FLMP Daemon)"]
@@ -166,6 +211,17 @@ flowchart LR
         MDAEMON["flmp-daemon"] <-->|"midir VirtualInput/Output"| MPORT["CoreMIDI In-Process Virtual Port (FLMP Link)"]
         MPORT <-->|"Auto-Bound in reg.xml"| MFL["FL Studio 2026.2+"]
     end
+
+    classDef emerald fill:#0d2820,stroke:#10b981,stroke-width:1.5px,color:#ecfdf5
+    classDef violet fill:#1e192d,stroke:#a78bfa,stroke-width:1.4px,color:#ede9fe
+    classDef carbon fill:#18181b,stroke:#52525b,stroke-width:1.2px,color:#f5f5f7
+
+    class WDAEMON,MDAEMON emerald
+    class WPORTA,WPORTB,MPORT violet
+    class WFL,MFL carbon
+
+    style WIN fill:#111114,stroke:#3f3f46,color:#f5f5f7
+    style MAC fill:#111114,stroke:#3f3f46,color:#f5f5f7
 ```
 
 ---
@@ -175,6 +231,7 @@ flowchart LR
 Every committed edit is buffered and flushed lazily (dirty-only, zero idle disk writes) to a `.flmj` write-ahead log so sessions can resume cleanly after a restart or crash:
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'darkMode': true, 'background': '#09090b', 'primaryColor': '#0d2820', 'primaryTextColor': '#ecfdf5', 'primaryBorderColor': '#10b981', 'lineColor': '#34d399', 'textColor': '#f5f5f7', 'edgeLabelBackground': '#111114'}}}%%
 stateDiagram-v2
     [*] --> Idle
     Idle --> Hosting: Start Session / Resume
@@ -195,6 +252,7 @@ stateDiagram-v2
 ## 7. Workspace Crate Dependency Graph
 
 ```mermaid
+%%{init: {'theme': 'base', 'themeVariables': {'darkMode': true, 'background': '#09090b', 'primaryColor': '#18181b', 'primaryTextColor': '#f5f5f7', 'primaryBorderColor': '#3f3f46', 'lineColor': '#52525b', 'textColor': '#f5f5f7', 'edgeLabelBackground': '#111114'}}}%%
 graph LR
     DAEMON["flmp-daemon (UI, CLI, Session Runtime, Updater, Uninstaller)"]
     MIDI["flmp-midi (Windows MIDI2, CoreMIDI, Setup, Note Runner)"]
@@ -210,6 +268,14 @@ graph LR
     MIDI --> PROTO
     MIDI -.->|"include_str! embedded"| PY
     NET --> PROTO
+
+    classDef emerald fill:#0d2820,stroke:#10b981,stroke-width:1.5px,color:#ecfdf5
+    classDef violet fill:#1e192d,stroke:#a78bfa,stroke-width:1.4px,color:#ede9fe
+    classDef platinum fill:#1f1f24,stroke:#a1a1aa,stroke-width:1.3px,color:#f5f5f7
+
+    class DAEMON,NET,PROTO emerald
+    class MIDI,PY violet
+    class ASSETS platinum
 ```
 
 ### Crate Responsibilities

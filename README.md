@@ -3,13 +3,17 @@
 
   <h1>FLMP</h1>
   <p><strong>FlowLink MultiPlayer</strong>: Real-time peer-to-peer multiplayer for FL Studio.</p>
-  <p>Make beats together inside your own local FL Studio at the same time. No screen sharing, no accounts, no cloud storage.</p>
+  <p>Make beats together inside your own local FL Studio at the same time. <strong>Completely free, with no subscriptions or paywalls</strong>, no screen sharing, no accounts, and no cloud storage.</p>
 
   <p>
+    <a href="https://flmp.app"><strong>flmp.app</strong></a>
+    &nbsp;&middot;&nbsp;
     <a href="https://github.com/voklab/flmp/releases/latest"><strong>Download Latest Release</strong></a>
-    &nbsp;·&nbsp;
+    &nbsp;&middot;&nbsp;
     <a href="#visual-click-guide"><strong>Visual Click Guide</strong></a>
-    &nbsp;·&nbsp;
+    &nbsp;&middot;&nbsp;
+    <a href="#compatibility"><strong>Compatibility</strong></a>
+    &nbsp;&middot;&nbsp;
     <a href="docs/ARCHITECTURE.md"><strong>Visual Architecture</strong></a>
   </p>
 </div>
@@ -17,10 +21,12 @@
 <br />
 
 <div align="center">
-  <img src="docs/images/flmp-showcase.png" alt="FLMP Lobby and Active Studio Session" width="100%" />
+  <img src="docs/images/flmp-lobby.png" alt="FLMP Start Page" width="440" />
 </div>
 
-> **Early Release (`v0.1.0`):** Early preview; expect bugs or plugin quirks. Bug reports and contributions are welcome. Requires **FL Studio 2026.2+** on **Windows 11 (25H2+)** or **macOS 14+ (Apple Silicon)**.
+<br />
+
+> **Early Release (`v0.1.0`):** Early preview; expect occasional bugs or plugin quirks. Bug reports and contributions are welcome. Requires **FL Studio 2026.2+** on **macOS 14+ (Apple Silicon)** or **Windows 11 (25H2+)**.
 
 ---
 
@@ -28,10 +34,22 @@
 
 | Platform | How to Install | First-Launch Note (Unsigned Open-Source Preview) |
 | :--- | :--- | :--- |
-| **Windows 11 (25H2+)** | Download **`FLMP-windows-x64.zip`** from [**Releases**](https://github.com/voklab/flmp/releases/latest), right-click -> **Extract All...**, open **`FLMP.exe`** *(or use [Scoop](packaging/scoop/flmp.json))*. | SmartScreen prompt: click **More info** -> **Run anyway**. Keep the `.dll` files next to `FLMP.exe`. |
-| **macOS 14+ (Apple Silicon)** | Download **`FLMP-macos-arm64.dmg`** from [**Releases**](https://github.com/voklab/flmp/releases/latest), drag **FLMP** to **Applications**, open it *(or use [Homebrew Cask](packaging/homebrew/flmp.rb))*. | Gatekeeper block: click **Done**, then **System Settings -> Privacy & Security -> Open Anyway**. Click **Allow** for Documents & Local Network. |
+| **macOS 14+ (Apple Silicon)** | Download **`FLMP-macos-arm64.dmg`** from [**Releases**](https://github.com/voklab/flmp/releases/latest), drag **FLMP** to **Applications**, and open it *(or install via [Homebrew Cask](packaging/homebrew/flmp.rb))*. | Gatekeeper prompt: click **Done**, open **System Settings -> Privacy & Security -> Open Anyway**, and click **Allow** for Documents & Local Network. |
+| **Windows 11 (25H2+ x64)** | Download **`FLMP-windows-x64.zip`** from [**Releases**](https://github.com/voklab/flmp/releases/latest), right-click -> **Extract All...**, and open **`FLMP.exe`** *(or install via [Scoop](packaging/scoop/flmp.json))*. | SmartScreen prompt: click **More info** -> **Run anyway**. Keep the `.dll` files next to `FLMP.exe`. |
 
-*Every release includes `.sha256` checksum files for verifying downloads.*
+**Package manager one-liners:**
+
+```bash
+# macOS (Homebrew Cask)
+curl -fsSLO https://github.com/voklab/flmp/releases/latest/download/flmp.rb && brew install --cask ./flmp.rb
+```
+
+```powershell
+# Windows 11 (Scoop)
+scoop install https://github.com/voklab/flmp/releases/latest/download/flmp.json
+```
+
+*Every release includes `.sha256` checksum files for verifying downloads (`shasum -a 256 -c FLMP-macos-arm64.dmg.sha256` on macOS, or `Get-FileHash FLMP-windows-x64.zip -Algorithm SHA256` on Windows).*
 
 ---
 
@@ -59,27 +77,49 @@
 
 ## What Syncs
 
-| Action in FL Studio | How It Syncs |
-| :--- | :--- |
-| **Faders, Mixer, Panning, Tempo & Steps** | Syncs **live automatically** *(each person keeps independent Play/Pause)*. |
-| **Piano Roll Melodies & Chords** | Syncs **automatically** after edits *(or click **Send Pattern ... Notes**)*. |
-| **New Plugins or Playlist Clips** | Press **`Ctrl+S`** (Win) / **`Cmd+S`** (Mac). FLMP sends the `.flp` automatically for 1-click **Update & Open in FL** *(old copy backed up to `FLMP_Backups/`)*. |
-| **Custom Samples & Audio Bounces** | Click **Share Audio / Sample...** to send `.wav` / `.flac` / `.ogg` / `.mp3` files to everyone's `FLMP_Samples` folder. |
+| Action in FL Studio | Tier | How It Syncs |
+| :--- | :--- | :--- |
+| **Mixer, Faders, Panning, Tempo & Steps** | `LIVE` | Syncs automatically in real time *(each producer keeps independent Play/Pause)*. |
+| **Piano Roll Melodies & Chords** | `AUTO` | Syncs automatically right after edits *(or click **Send Pattern Notes**)*. |
+| **New Plugins & Playlist Clips** | `ON SAVE` | Press **`Cmd+S`** (Mac) / **`Ctrl+S`** (Win). FLMP sends the `.flp` for 1-click **Update & Open in FL** *(old copy backed up to `FLMP_Backups/`)*. |
+| **Custom Samples & Audio Bounces** | `P2P FILE` | Click **Share Audio / Sample...** to send `.wav` / `.flac` / `.ogg` / `.mp3` files straight into everyone's `FLMP_Samples` folder. |
 
 ---
 
-## Details, Limitations & Uninstall
+## Compatibility
+
+Windows and macOS producers can collaborate together seamlessly in the same session.
+
+### Operating Systems
+
+| Platform | Status | Notes |
+| :--- | :--- | :--- |
+| **macOS 14+ (Apple Silicon)** | `SUPPORTED` | Prebuilt `.dmg` & Homebrew Cask. Uses built-in CoreMIDI (no extra drivers). |
+| **Windows 11 (25H2+ x64)** | `SUPPORTED` | Portable `.zip` & Scoop. Uses native Windows MIDI Services loopback. |
+| **macOS (Intel x86_64)** | `SOURCE ONLY` | Not prebuilt yet; build locally from source with Rust. |
+| **Windows 10 / Earlier Win 11** | `UNSUPPORTED` | Missing Windows 11 25H2+ native MIDI 2.0 loopback APIs. |
+
+### FL Studio Versions
+
+| FL Studio Edition | Status | Notes |
+| :--- | :--- | :--- |
+| **FL Studio 2026.2+ (Licensed)** | `FULL SYNC` | Full live controls, Piano Roll notes, saved `.flp` checkpoints & audio sample sync. |
+| **FL Studio 2026.2+ (Trial)** | `PARTIAL` | Live controls & Piano Roll work; reopening saved `.flp` files requires a license. |
+| **FL Studio 2025 or Older** | `UNSUPPORTED` | Requires FL Studio 2026.2+ Python scripting floor & project version parity. |
+| **Third-Party VST Plugins** | `LOCAL AUDIO` | Both peers need the VST installed, or bounce the track to audio and send it via **Share Audio / Sample...**. |
+
+---
+
+## Good to Know & Uninstall
 
 <details>
-<summary><strong>Current Limitations & Caveats (click to expand)</strong></summary>
+<summary><strong>Honest Trade-Offs & Caveats (click to expand)</strong></summary>
 
-- **Plugins & Playlist clips require Save (`Ctrl+S` / `Cmd+S`):** FL Studio's scripting API cannot add/delete plugins or move Playlist clips live, so those sync on Save.
-- **Missing VST plugins:** If a collaborator doesn't own a VST you used, bounce the track to audio and send it with **Share Audio / Sample...**.
-- **No live audio streaming:** Each producer runs FL Studio locally with independent Play/Pause transport rather than lock-stepped internet audio playback.
+- **Early preview & unsigned builds:** Community builds are not yet Apple notarized or Windows Authenticode signed; verify every download against its published `.sha256` checksum.
+- **No live audio streaming:** Each producer runs FL Studio locally with independent Play/Pause transport rather than compressed internet audio playback.
+- **Host stays online (no cloud server):** Pure P2P encrypted via `iroh`. Closing FLMP as host pauses the room until you click **Resume** under **Previous Sessions** (or a collaborator rehosts from their local journal).
+- **Plugins & Playlist clips sync on Save (`Cmd+S` / `Ctrl+S`):** FL Studio's scripting API cannot add/delete plugins or move Playlist clips live, so those sync when saved.
 - **Piano Roll sync briefly focuses FL Studio:** FL Studio must be focused for a split second to read/write notes; unfocused incoming notes are queued safely until you click back in.
-- **FL Studio Trial:** Live controls & Piano Roll notes work in Trial, but saving/reopening `.flp` files requires a licensed FL Studio edition.
-- **Host must stay online:** Pure P2P with no cloud server. Closing FLMP as host ends the session until you click **Resume** under **Previous Sessions**.
-- **Platforms:** Supports **Windows 11 (25H2+)** and **macOS 14+ (Apple Silicon)** with **FL Studio 2026.2+**. Intel Macs require building from source.
 
 </details>
 
@@ -88,7 +128,7 @@
 
 - **Badge says *"FL Studio Open"* or *"Link Needed"* instead of green *"FL Studio Connected"*:** Close FL Studio completely, then click **Open** (or **Open in FL**) inside FLMP once.
 - **What is *"Copy Listen-Only Invite"*?** Lets a friend join and watch/listen in their own FL Studio without being able to change any controls or notes.
-- **Where are my files stored?** Strictly on your computers (no accounts, no cloud storage). Internet mode uses encrypted peer-to-peer connections (with public relays only forwarding encrypted packets when home routers block direct connections).
+- **Where are my files stored?** Strictly on your computers (no accounts, no cloud storage). Internet mode uses encrypted peer-to-peer connections (public relays only forward encrypted packets when home routers block direct NAT traversal).
 
 </details>
 
@@ -99,7 +139,9 @@ Open **FLMP**, click **Uninstall** in the bottom bar (while not in a session), a
 
 ## Developers, Architecture & License
 
+- **Website:** [flmp.app](https://flmp.app)
 - **Visual Architecture Diagrams, Crate Map, CLI & Build from Source:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Security Policy:** [SECURITY.md](SECURITY.md)
 - **License:** Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 *FLMP (FlowLink MultiPlayer) is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Image-Line Software. FL Studio is a registered trademark of Image-Line Software.*
