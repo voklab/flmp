@@ -45,11 +45,24 @@ const MAX_QUARANTINED_CARDS: usize = 8;
 const MAX_TRACKED_ASSETS: usize = 64;
 const MAX_PENDING_NOTE_PATTERNS: usize = 256;
 
+const MAX_RECONNECT_ATTEMPTS: u8 = 4;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionMode {
     Idle,
     Hosting { session_name: String },
     Joined { session_name: String },
+    Reconnecting { session_name: String, attempt: u8 },
+}
+
+#[derive(Clone)]
+struct ReconnectTarget {
+    ticket: String,
+    user_name: String,
+    color: [u8; 3],
+    net_mode: NetMode,
+    mock_fl: bool,
+    session_name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -422,6 +435,9 @@ async fn run_controller_loop(
     let (join_done_tx, mut join_done_rx) = mpsc::unbounded_channel::<JoinWorkerOutcome>();
     let mut active_join_gen: u64 = 0;
     let mut join_in_flight = false;
+    let mut reconnect_target: Option<ReconnectTarget> = None;
+    let mut reconnect_attempt: u8 = 0;
+    let mut reconnect_due_at: Option<Instant> = None;
     let mut last_shared_flp_hash: Option<[u8; 32]> = None;
     let mut last_head_checkpoint_hash: Option<[u8; 32]> = None;
     let mut last_approved_inspection: Option<FlpInspection> = None;
@@ -849,6 +865,9 @@ async fn run_controller_loop(
                         project_path,
                         resume_session,
                     } => {
+                        reconnect_target = None;
+                        reconnect_attempt = 0;
+                        reconnect_due_at = None;
                         shutdown_net_only(&mut active_net).await;
                         host_seeded = false;
                         ckpt_store.reset_base();
@@ -1103,6 +1122,19 @@ async fn run_controller_loop(
                             detected.unwrap_or_else(|| "26.2.0".into())
                         };
 
+                        // Remember target so unexpected disconnects can auto-reconnect cleanly.
+                        reconnect_target = Some(ReconnectTarget {
+                            ticket: clean_ticket.clone(),
+                            user_name: user_name.clone(),
+                            color,
+                            net_mode: net_mode.clone(),
+                            mock_fl,
+                            session_name: reconnect_target
+                                .as_ref()
+                                .map(|r| r.session_name.clone())
+                                .unwrap_or_else(|| "Session".into()),
+                        });
+                        reconnect_due_at = None;
                         shutdown_net_only(&mut active_net).await;
                         ckpt_store.reset_base();
                         ckpt_store.clear_quarantine();
@@ -1170,6 +1202,9 @@ async fn run_controller_loop(
                         active_join_gen = active_join_gen.wrapping_add(1);
                         active_session_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         live_sync_armed = false;
+                        reconnect_target = None;
+                        reconnect_attempt = 0;
+                        reconnect_due_at = None;
                         shutdown_net_only(&mut active_net).await;
                         ckpt_store.clear_quarantine();
                         tracked_manifests.clear();
@@ -2092,6 +2127,36 @@ async fn run_controller_loop(
                         last_synced_notes.clear();
                         last_shared_flp_hash = None;
                         last_seen_flp_mtime = None;
+                        if let Some(target) = &reconnect_target
+                            && reconnect_attempt < MAX_RECONNECT_ATTEMPTS
+                        {
+                            reconnect_attempt += 1;
+                            let delay_s = 1u64 << (reconnect_attempt - 1).min(3);
+                            reconnect_due_at = Some(Instant::now() + Duration::from_secs(delay_s));
+                            let mut v = view.lock().unwrap();
+                            v.mode = SessionMode::Reconnecting {
+                                session_name: target.session_name.clone(),
+                                attempt: reconnect_attempt,
+                            };
+                            v.peers.clear();
+                            v.baton_holder = None;
+                            v.awaiting_project_load = false;
+                            v.quarantined_checkpoints.clear();
+                            v.pending_notes.clear();
+                            v.assets.clear();
+                            v.status_banner = Some(format!(
+                                "Connection lost — reconnecting (attempt {}/{})...",
+                                reconnect_attempt, MAX_RECONNECT_ATTEMPTS
+                            ));
+                            v.push_log(format!(
+                                "Disconnected — auto-reconnecting in {delay_s}s (attempt {reconnect_attempt}/{MAX_RECONNECT_ATTEMPTS})."
+                            ));
+                            repaint();
+                            continue;
+                        }
+                        reconnect_target = None;
+                        reconnect_attempt = 0;
+                        reconnect_due_at = None;
                         restore_ambient_live_bridge(
                             &mut bridge,
                             &mut bridge_is_mock,
@@ -2307,6 +2372,11 @@ async fn run_controller_loop(
                             (v.fl_connected, known)
                         };
                         live_sync_armed = has_known_project || bridge_is_mock;
+                        reconnect_attempt = 0;
+                        reconnect_due_at = None;
+                        if let Some(t) = &mut reconnect_target {
+                            t.session_name = client.session_name.clone();
+                        }
                         if live_sync_armed
                             && already_fl_connected
                             && fl_version_supported
@@ -2318,27 +2388,65 @@ async fn run_controller_loop(
                     }
                     Err(err) => {
                         let session_id = parsed.host_id_hex();
-                        let mut v = view.lock().unwrap();
-                        v.status_banner = None;
-                        v.session_online
-                            .insert(session_id, SessionOnlineState::Offline);
-                        v.error_banner = Some(match err {
-                            flmp_net::NetError::Rejected(reason) => {
-                                format!("Host declined join: {reason}")
-                            }
-                            flmp_net::NetError::Connect(msg)
-                                if msg.contains("requires Internet mode") =>
-                            {
-                                "This invite requires enabling 'Allow friends on other networks (Internet)'.".into()
-                            }
-                            _ => "Could not reach that session — the host may be offline.".into(),
-                        });
+                        let fatal_reject = matches!(err, flmp_net::NetError::Rejected(_));
+                        if !fatal_reject
+                            && reconnect_attempt > 0
+                            && reconnect_attempt < MAX_RECONNECT_ATTEMPTS
+                            && let Some(target) = &reconnect_target
+                        {
+                            reconnect_attempt += 1;
+                            let delay_s = 1u64 << (reconnect_attempt - 1).min(3);
+                            reconnect_due_at = Some(Instant::now() + Duration::from_secs(delay_s));
+                            let mut v = view.lock().unwrap();
+                            v.mode = SessionMode::Reconnecting {
+                                session_name: target.session_name.clone(),
+                                attempt: reconnect_attempt,
+                            };
+                            v.status_banner = Some(format!(
+                                "Host unreachable — retrying in {delay_s}s ({}/{})...",
+                                reconnect_attempt, MAX_RECONNECT_ATTEMPTS
+                            ));
+                        } else {
+                            reconnect_target = None;
+                            reconnect_attempt = 0;
+                            reconnect_due_at = None;
+                            let mut v = view.lock().unwrap();
+                            v.mode = SessionMode::Idle;
+                            v.status_banner = None;
+                            v.session_online
+                                .insert(session_id, SessionOnlineState::Offline);
+                            v.error_banner = Some(match err {
+                                flmp_net::NetError::Rejected(reason) => {
+                                    format!("Host declined join: {reason}")
+                                }
+                                flmp_net::NetError::Connect(msg)
+                                    if msg.contains("requires Internet mode") =>
+                                {
+                                    "This invite requires enabling 'Allow friends on other networks (Internet)'.".into()
+                                }
+                                _ => "Could not reach that session — the host may be offline.".into(),
+                            });
+                        }
                     }
                 }
                 repaint();
             }
                 _ = status_tick.tick() => {
-                    if matches!(active_net, ActiveNet::None) {
+                    if let Some(due) = reconnect_due_at
+                        && Instant::now() >= due
+                        && !join_in_flight
+                        && let Some(target) = reconnect_target.clone()
+                    {
+                        reconnect_due_at = None;
+                        let _ = self_tx.send(UiAction::JoinSession {
+                            ticket: target.ticket,
+                            user_name: target.user_name,
+                            color: target.color,
+                            net_mode: target.net_mode,
+                            mock_fl: target.mock_fl,
+                        });
+                    }
+                    if matches!(active_net, ActiveNet::None) && reconnect_due_at.is_none() {
                         let view_c = view.clone();
                         let dp = daemon_port.clone();
                         let fp = fl_port.clone();
@@ -2874,13 +2982,21 @@ fn track_remote_asset(
     if let Some(err) = mat_err {
         v.error_banner = Some(err);
     }
-    v.assets.push(AssetUiEntry {
-        file_name: offer.file_name.clone(),
-        file_hash: offer.file_hash,
-        chunks_ready: ready,
-        chunks_total: total,
-        materialized_path: materialized,
-    });
+    if let Some(existing) = v.assets.iter_mut().find(|a| a.file_hash == offer.file_hash) {
+        existing.chunks_ready = ready;
+        existing.chunks_total = total;
+        if materialized.is_some() {
+            existing.materialized_path = materialized;
+        }
+    } else {
+        v.assets.push(AssetUiEntry {
+            file_name: offer.file_name.clone(),
+            file_hash: offer.file_hash,
+            chunks_ready: ready,
+            chunks_total: total,
+            materialized_path: materialized,
+        });
+    }
     v.push_log(format!(
         "Synced asset offer: {} ({ready}/{total} chunks)",
         offer.file_name

@@ -165,12 +165,20 @@ impl CasStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension("tmp");
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         {
             let mut f = File::create(&tmp)?;
             f.write_all(data)?;
+            f.sync_data()?;
         }
-        let _ = fs::rename(&tmp, &path);
+        if let Err(err) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            // Concurrent writer storing the identical content-addressed chunk is safe.
+            if path.exists() {
+                return Ok(false);
+            }
+            return Err(AssetError::Io(err));
+        }
         Ok(true)
     }
 

@@ -563,7 +563,14 @@ pub fn pull_rebuild_and_restart(
         return Ok(PullOutcome::UpdatedLive);
     }
 
-    let exe_path = rebuild_updated_binary(&repo).map_err(|msg| (UpdateState::UpToDate, msg))?;
+    let exe_path = rebuild_updated_binary(&repo).map_err(|msg| {
+        (
+            UpdateState::NotReachable {
+                detail: "Update build failed — previous binary kept intact".into(),
+            },
+            msg,
+        )
+    })?;
     Ok(PullOutcome::ReadyToRestart { exe_path, repo })
 }
 
@@ -580,10 +587,14 @@ pub fn rollback_to_previous_version(
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Could not locate running binary for rollback: {e}"))?;
 
-    // 1. If inside a clean official git checkout (no uncommitted user edits), move HEAD back cleanly.
+    // 1. Only move Git HEAD back if the checkout is clean AND still on the exact updated commit,
+    // so developer commits created after an update can never be discarded.
     if let Some(repo) = locate_repo_root()
         && is_official_flmp_remote(&repo)
         && is_valid_git_hex_sha(&meta.prev_commit)
+        && !meta.updated_to_short_sha.is_empty()
+        && git_rev_parse_full(&repo, "HEAD")
+            .is_some_and(|h| h.starts_with(&meta.updated_to_short_sha))
     {
         let is_clean = git_command(Some(&repo))
             .args(["status", "--porcelain"])

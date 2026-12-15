@@ -135,6 +135,7 @@ pub struct SessionClient {
     pub initial_head_checkpoint_hash: Option<[u8; 32]>,
     pub cmd_tx: mpsc::UnboundedSender<ClientCommand>,
     pub evt_rx: mpsc::UnboundedReceiver<ClientEvent>,
+    actor_handle: tokio::task::JoinHandle<()>,
     endpoint: Endpoint,
 }
 
@@ -309,7 +310,7 @@ impl SessionClient {
         let my_role = peer_info.role;
         let actor_ep = endpoint.clone();
         let mut journal = config.journal_path.map(OpJournal::open);
-        tokio::spawn(async move {
+        let actor_handle = tokio::spawn(async move {
             let mut client_seq: u32 = 0;
             let mut journal_tick = tokio::time::interval(JOURNAL_FLUSH_INTERVAL);
             let mut mismatch_streak: u8 = 0;
@@ -660,6 +661,7 @@ impl SessionClient {
             initial_head_checkpoint_hash,
             cmd_tx,
             evt_rx,
+            actor_handle,
             endpoint,
         })
     }
@@ -673,6 +675,7 @@ impl SessionClient {
 
     pub async fn shutdown(self) {
         let _ = self.cmd_tx.send(ClientCommand::Shutdown);
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.actor_handle).await;
         self.endpoint.close().await;
     }
 }

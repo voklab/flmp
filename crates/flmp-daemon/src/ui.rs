@@ -252,7 +252,7 @@ impl eframe::App for FlmpApp {
         let cur_mode_tag = match &snap.mode {
             SessionMode::Idle => 0,
             SessionMode::Hosting { .. } => 1,
-            SessionMode::Joined { .. } => 2,
+            SessionMode::Joined { .. } | SessionMode::Reconnecting { .. } => 2,
         };
         if cur_mode_tag != self.last_mode_tag {
             self.mode_slide_dir = if cur_mode_tag > 0 { 1.0 } else { -1.0 };
@@ -375,6 +375,32 @@ impl eframe::App for FlmpApp {
                             }
                             SessionMode::Joined { session_name } => {
                                 self.render_active_session(ui, &snap, session_name, false);
+                            }
+                            SessionMode::Reconnecting {
+                                session_name,
+                                attempt,
+                            } => {
+                                tinted_glass_card(ui, DOT_AMBER, |ui| {
+                                    section_heading(
+                                        ui,
+                                        &format!("Reconnecting to {session_name}..."),
+                                        None,
+                                    );
+                                    ui.add_space(6.0);
+                                    wrapped_label(
+                                        ui,
+                                        RichText::new(format!(
+                                            "Connection dropped — retrying automatically (attempt {attempt} of 4)."
+                                        ))
+                                        .size(12.5)
+                                        .color(TEXT_SECONDARY),
+                                    );
+                                    ui.add_space(10.0);
+                                    if ghost_compact_button(ui, "Cancel & Return to Lobby").clicked()
+                                    {
+                                        self.controller.send(UiAction::Disconnect);
+                                    }
+                                });
                             }
                         });
                     });

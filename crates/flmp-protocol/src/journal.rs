@@ -84,18 +84,20 @@ impl OpJournal {
         let file = self.file.as_mut().unwrap();
         let mut batch_buf = Vec::with_capacity(self.pending.len() * 48);
         let count = self.pending.len();
-        for op in self.pending.drain(..) {
-            let encoded = postcard::to_stdvec(&op)?;
+        for op in &self.pending {
+            let encoded = postcard::to_stdvec(op)?;
             let tag = blake3::hash(&encoded);
             batch_buf.extend_from_slice(&(encoded.len() as u32).to_le_bytes());
             batch_buf.extend_from_slice(&tag.as_bytes()[..8]);
             batch_buf.extend_from_slice(&encoded);
         }
         file.write_all(&batch_buf)?;
-        self.total_bytes_written += batch_buf.len() as u64;
         if sync_disk {
             file.sync_data()?;
         }
+        // Only clear buffered ops once the disk write (+ optional fsync) succeeds.
+        self.pending.clear();
+        self.total_bytes_written += batch_buf.len() as u64;
         Ok(count)
     }
 

@@ -702,30 +702,96 @@ pub fn are_scripts_installed(settings_override: Option<&Path>) -> bool {
 pub fn is_fl_studio_running() -> bool {
     #[cfg(windows)]
     {
-        use std::process::Command;
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let tasklist = std::env::var_os("SystemRoot")
             .or_else(|| std::env::var_os("WINDIR"))
             .map(|root| PathBuf::from(root).join("System32").join("tasklist.exe"))
             .filter(|p| p.is_file())
             .unwrap_or_else(|| PathBuf::from("tasklist.exe"));
-        Command::new(tasklist)
+        let Ok(mut child) = Command::new(tasklist)
             .args(["/FI", "IMAGENAME eq FL64.exe", "/NH"])
-            .output()
-            .ok()
-            .is_some_and(|out| String::from_utf8_lossy(&out.stdout).contains("FL64.exe"))
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        wait_output_bounded(&mut child, std::time::Duration::from_secs(2))
+            .is_some_and(|out| String::from_utf8_lossy(&out).contains("FL64.exe"))
     }
     #[cfg(target_os = "macos")]
     {
-        use std::process::Command;
-        Command::new("pgrep")
+        use std::process::{Command, Stdio};
+        let Ok(mut child) = Command::new("pgrep")
             .args(["-x", "OsxFL"])
-            .output()
-            .ok()
-            .is_some_and(|out| out.status.success())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        wait_status_bounded(&mut child, std::time::Duration::from_secs(2))
+            .is_some_and(|st| st.success())
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn wait_status_bounded(
+    child: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn wait_output_bounded(
+    child: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let mut buf = Vec::new();
+                if let Some(mut stdout) = child.stdout.take() {
+                    let _ = stdout.read_to_end(&mut buf);
+                }
+                return Some(buf);
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(_) => return None,
+        }
     }
 }
 

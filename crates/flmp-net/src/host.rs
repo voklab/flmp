@@ -185,6 +185,7 @@ pub struct SessionHost {
     pub credentials: HostCredentials,
     pub cmd_tx: mpsc::UnboundedSender<HostCommand>,
     pub evt_rx: mpsc::UnboundedReceiver<HostEvent>,
+    actor_handle: tokio::task::JoinHandle<()>,
     endpoint: Endpoint,
 }
 
@@ -324,7 +325,7 @@ impl SessionHost {
         // Spawn authoritative host state actor.
         let actor_ep = endpoint.clone();
         let journal = config.journal_path.map(OpJournal::open);
-        tokio::spawn(run_host_actor(
+        let actor_handle = tokio::spawn(run_host_actor(
             host_id, engine, journal, cmd_rx, evt_tx, peer_in_rx, actor_ep,
         ));
 
@@ -335,6 +336,7 @@ impl SessionHost {
             credentials,
             cmd_tx,
             evt_rx,
+            actor_handle,
             endpoint,
         })
     }
@@ -347,6 +349,7 @@ impl SessionHost {
 
     pub async fn shutdown(self) {
         let _ = self.cmd_tx.send(HostCommand::Shutdown);
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.actor_handle).await;
         self.endpoint.close().await;
     }
 }
