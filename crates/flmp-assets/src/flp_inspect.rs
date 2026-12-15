@@ -184,7 +184,9 @@ pub fn inspect_flp_bytes(data: &[u8]) -> Result<FlpInspection, AssetError> {
                 return Err(AssetError::InvalidFlp("overflowing event length".into()));
             };
             if next_pos > end {
-                return Err(AssetError::InvalidFlp("truncated variable-length event".into()));
+                return Err(AssetError::InvalidFlp(
+                    "truncated variable-length event".into(),
+                ));
             }
             let payload = &data[pos..next_pos];
             pos = next_pos;

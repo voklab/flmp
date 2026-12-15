@@ -250,10 +250,7 @@ impl CheckpointStore {
         let base_bytes = self.load_base_for_delta(delta.base_hash.as_ref())?;
         let flp_bytes = decode_checkpoint_delta(base_bytes.as_deref(), delta)?;
         let full_hex = crate::hex_full(&delta.new_hash);
-        let q_path = self
-            .root
-            .join("quarantine")
-            .join(format!("{full_hex}.flp"));
+        let q_path = self.root.join("quarantine").join(format!("{full_hex}.flp"));
         let tmp = q_path.with_extension(format!("flp.{}.tmp", std::process::id()));
         fs::write(&tmp, &flp_bytes)?;
         fs::rename(&tmp, &q_path)?;
@@ -416,7 +413,11 @@ impl CheckpointStore {
 
 /// Build a non-destructive versioned `.flp` destination path next to `linked_path`
 /// so opening an incoming checkpoint never overwrites the currently open project on disk.
-pub fn versioned_checkpoint_path(linked_path: &Path, checkpoint_rev: u64, hash: &[u8; 32]) -> PathBuf {
+pub fn versioned_checkpoint_path(
+    linked_path: &Path,
+    checkpoint_rev: u64,
+    hash: &[u8; 32],
+) -> PathBuf {
     let parent = linked_path.parent().unwrap_or_else(|| Path::new("."));
     let raw_stem = linked_path
         .file_stem()
@@ -534,7 +535,11 @@ mod tests {
 
         // Create 4 backups for BeatA, 1 backup for BeatB, and 1 unrelated manual file.
         for i in 0..4 {
-            fs::write(dir.join(format!("BeatA_backup_100{i}_abcd1234.flp")), b"FLhd").unwrap();
+            fs::write(
+                dir.join(format!("BeatA_backup_100{i}_abcd1234.flp")),
+                b"FLhd",
+            )
+            .unwrap();
         }
         let other_backup = dir.join("BeatB_backup_1000_ffff0000.flp");
         let manual_file = dir.join("ManualSave.flp");
@@ -549,8 +554,14 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with("BeatA_backup_"))
             .count();
         assert_eq!(beat_a_left, 2);
-        assert!(other_backup.exists(), "must not delete other project's backups");
-        assert!(manual_file.exists(), "must not delete unrelated user .flp files");
+        assert!(
+            other_backup.exists(),
+            "must not delete other project's backups"
+        );
+        assert!(
+            manual_file.exists(),
+            "must not delete unrelated user .flp files"
+        );
 
         let p1 = versioned_checkpoint_path(Path::new("/tmp/Midnight.flp"), 1, &[0xAB; 32]);
         let p2 = versioned_checkpoint_path(&p1, 2, &[0xCD; 32]);

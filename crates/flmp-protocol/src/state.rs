@@ -1,7 +1,9 @@
 //! Deterministic state mirror with O(1) incremental BLAKE3 multiset hashing,
 //! host-ordered edit log, short per-control leases, read-only enforcement, and per-user undo.
 
-use crate::types::{LiveOp, NoteBatch, OpValue, PeerId, PeerInfo, SnapshotState, StampedOp, TargetId};
+use crate::types::{
+    LiveOp, NoteBatch, OpValue, PeerId, PeerInfo, SnapshotState, StampedOp, TargetId,
+};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 pub const DEFAULT_LEASE_MS: u64 = 500;
@@ -326,9 +328,7 @@ impl HostEngine {
             .is_some_and(|cur| cur.approx_eq(&op.value))
         {
             if let Some(baseline) = gesture_baseline {
-                let changed_from_start = baseline
-                    .as_ref()
-                    .is_none_or(|b| !b.approx_eq(&op.value));
+                let changed_from_start = baseline.as_ref().is_none_or(|b| !b.approx_eq(&op.value));
                 if changed_from_start {
                     let stack = self.undo_stacks.entry(actor).or_default();
                     if stack.len() >= MAX_UNDO_PER_PEER {
@@ -357,9 +357,7 @@ impl HostEngine {
         // Record per-user compensating undo on discrete edits or settled gestures.
         if op.gesture_end {
             let undo_prev = gesture_baseline.unwrap_or(prev);
-            let changed_from_start = undo_prev
-                .as_ref()
-                .is_none_or(|b| !b.approx_eq(&op.value));
+            let changed_from_start = undo_prev.as_ref().is_none_or(|b| !b.approx_eq(&op.value));
             if changed_from_start {
                 let stack = self.undo_stacks.entry(actor).or_default();
                 if stack.len() >= MAX_UNDO_PER_PEER {
@@ -506,7 +504,11 @@ impl HostEngine {
     }
 
     /// Commit a Piano Roll note batch into authoritative host state with monotonic revision ordering.
-    pub fn commit_notes(&mut self, actor: PeerId, mut batch: NoteBatch) -> Result<u64, RejectReason> {
+    pub fn commit_notes(
+        &mut self,
+        actor: PeerId,
+        mut batch: NoteBatch,
+    ) -> Result<u64, RejectReason> {
         let Some(peer) = self.peers.get(&actor) else {
             return Err(RejectReason::UnknownPeer);
         };

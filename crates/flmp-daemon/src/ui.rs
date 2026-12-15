@@ -1994,15 +1994,14 @@ impl FlmpApp {
                         );
                         truncated_label(
                             ui,
-                            RichText::new(head)
-                                .size(11.5)
-                                .color(if entry.is_fork { DOT_AMBER } else { TEXT_PRIMARY }),
+                            RichText::new(head).size(11.5).color(if entry.is_fork {
+                                DOT_AMBER
+                            } else {
+                                TEXT_PRIMARY
+                            }),
                         );
                         if let Some(diff) = &entry.diff_summary {
-                            truncated_label(
-                                ui,
-                                RichText::new(diff).size(11.0).color(TEXT_MUTED),
-                            );
+                            truncated_label(ui, RichText::new(diff).size(11.0).color(TEXT_MUTED));
                         }
                     });
                     ui.add_space(4.0);

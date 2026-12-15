@@ -586,7 +586,10 @@ async fn online_probe_starter_project_delivery_and_baton_free_editor_share() {
         })) = timeout(Duration::from_secs(8), host.evt_rx.recv()).await
             && checkpoint_rev == 2
         {
-            assert!(!is_fork, "descendant checkpoint with matching parent_hash must not be a fork");
+            assert!(
+                !is_fork,
+                "descendant checkpoint with matching parent_hash must not be a fork"
+            );
             host_got_bob_flp = true;
             break;
         }
