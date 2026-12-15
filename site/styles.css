@@ -55,7 +55,7 @@ html {
 
 @media (min-width: 961px) {
   html {
-    font-size: clamp(14.5px, calc(40% + min(0.68vw, 1.35svh)), 29px);
+    font-size: clamp(14.5px, calc(67% + min(0.37vw, 0.74svh)), 25px);
   }
 }
 
