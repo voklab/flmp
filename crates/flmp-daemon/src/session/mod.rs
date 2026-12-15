@@ -9,7 +9,7 @@
 use crate::prefs::{CachedSession, SessionOnlineState, UserPrefs, ensure_private_dir, now_unix_s};
 use crate::updater::{
     PullOutcome, RollbackMeta, UpdateState, check_for_updates, current_local_short_sha,
-    load_rollback_info, pull_rebuild_and_restart, rollback_to_previous_version, trigger_relaunch,
+    load_rollback_info, rollback_to_previous_version, run_auto_update, trigger_relaunch,
 };
 use flmp_assets::{
     AssetManifest, CasStore, CheckpointDelta, CheckpointStore, ChunkRef, FlpInspection,

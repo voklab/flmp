@@ -332,6 +332,60 @@ impl eframe::App for FlmpApp {
                 let banner_offset = Vec2::new(0.0, (1.0 - banner_ease) * -7.0);
                 let banner_alpha = 0.25 + 0.75 * banner_ease;
 
+                if let UpdateState::Updating { stage } = &snap.update_state {
+                    tinted_glass_card(ui, ACCENT_EMERALD, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            paint_loading_spinner(ui, 20.0, ACCENT_EMERALD);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                truncated_label(
+                                    ui,
+                                    RichText::new("Updating FLMP")
+                                        .strong()
+                                        .size(13.0)
+                                        .color(TEXT_PRIMARY),
+                                );
+                                wrapped_label(
+                                    ui,
+                                    RichText::new(format!(
+                                        "{stage} FLMP will restart automatically when ready."
+                                    ))
+                                    .size(11.5)
+                                    .color(TEXT_SECONDARY),
+                                );
+                            });
+                        });
+                    });
+                    ui.add_space(10.0);
+                } else if matches!(snap.update_state, UpdateState::Reverting) {
+                    tinted_glass_card(ui, DOT_AMBER, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            paint_loading_spinner(ui, 20.0, DOT_AMBER);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                truncated_label(
+                                    ui,
+                                    RichText::new("Reverting FLMP")
+                                        .strong()
+                                        .size(13.0)
+                                        .color(TEXT_PRIMARY),
+                                );
+                                wrapped_label(
+                                    ui,
+                                    RichText::new(
+                                        "Restoring previous working version and restarting...",
+                                    )
+                                    .size(11.5)
+                                    .color(TEXT_SECONDARY),
+                                );
+                            });
+                        });
+                    });
+                    ui.add_space(10.0);
+                }
+
                 if let Some(err) = &snap.error_banner {
                     let mut clear = false;
                     animate_slide_scope(ui, banner_offset, banner_alpha, |ui| {
@@ -507,7 +561,7 @@ impl FlmpApp {
 
         let busy = matches!(
             snap.update_state,
-            UpdateState::Checking | UpdateState::Updating | UpdateState::Reverting
+            UpdateState::Checking | UpdateState::Updating { .. } | UpdateState::Reverting
         );
 
         let mut btn_labels: Vec<String> = Vec::new();
@@ -532,19 +586,28 @@ impl FlmpApp {
                             btn_labels.push("Later".into());
                         }
                     }
-                    UpdateState::ReleaseAvailable { tag, .. } => {
+                    UpdateState::ReleaseAvailable {
+                        tag,
+                        asset_url,
+                        sha256_url,
+                        ..
+                    } => {
+                        let can_in_app = asset_url.is_some() && sha256_url.is_some();
+                        let primary_lbl = if can_in_app { "Update" } else { "Download" };
                         let snoozed = self.dismissed_update_sha.as_deref() == Some(tag.as_str());
                         if snoozed {
-                            btn_labels.push("Download".into());
+                            btn_labels.push(primary_lbl.into());
                         } else {
-                            btn_labels.push("Download".into());
+                            btn_labels.push(primary_lbl.into());
                             btn_labels.push("Later".into());
                         }
                     }
                     UpdateState::UpToDate | UpdateState::NotReachable { .. } => {
                         btn_labels.push("Check".into());
                     }
-                    UpdateState::Checking | UpdateState::Updating | UpdateState::Reverting => {}
+                    UpdateState::Checking
+                    | UpdateState::Updating { .. }
+                    | UpdateState::Reverting => {}
                 }
                 btn_labels.push("Uninstall".into());
             }
@@ -559,7 +622,7 @@ impl FlmpApp {
             115.0,
             |ui| match &snap.update_state {
                 UpdateState::Checking => {
-                    online_indicator(ui, DOT_OFFLINE, &format!("{ver_prefix} • Checking..."));
+                    spinner_indicator(ui, TEXT_MUTED, &format!("{ver_prefix} • Checking..."));
                 }
                 UpdateState::UpToDate => {
                     online_indicator(ui, DOT_OFFLINE, &format!("{ver_prefix} • Up to date"));
@@ -590,15 +653,15 @@ impl FlmpApp {
                         online_indicator(
                             ui,
                             DOT_ONLINE,
-                            &format!("{ver_prefix} • Release {tag} available"),
+                            &format!("{ver_prefix} • Update {tag} ready"),
                         );
                     }
                 }
-                UpdateState::Updating => {
-                    online_indicator(ui, DOT_AMBER, "Updating & restarting...");
+                UpdateState::Updating { stage } => {
+                    spinner_indicator(ui, ACCENT_EMERALD, stage);
                 }
                 UpdateState::Reverting => {
-                    online_indicator(ui, DOT_AMBER, "Reverting to previous version...");
+                    spinner_indicator(ui, DOT_AMBER, "Reverting to previous version...");
                 }
                 UpdateState::NotReachable { detail } => {
                     online_indicator(
@@ -697,32 +760,59 @@ impl FlmpApp {
                             }
                         }
                     }
-                    UpdateState::ReleaseAvailable { tag, url } => {
+                    UpdateState::ReleaseAvailable {
+                        tag,
+                        url,
+                        asset_url,
+                        sha256_url,
+                        ..
+                    } => {
+                        let can_in_app = asset_url.is_some() && sha256_url.is_some();
+                        let primary_lbl = if can_in_app { "Update" } else { "Download" };
+                        let hover_tip = if can_in_app {
+                            format!(
+                                "Downloads {tag}, verifies SHA-256, backs up your current version, installs, and restarts FLMP"
+                            )
+                        } else {
+                            "Open GitHub Releases to download the latest installer".into()
+                        };
                         let snoozed = self.dismissed_update_sha.as_deref() == Some(tag.as_str());
                         if snoozed {
-                            if ghost_compact_button(ui, "Download").clicked() {
-                                open_url_in_browser(url);
+                            if ghost_compact_button(ui, primary_lbl)
+                                .on_hover_text(&hover_tip)
+                                .clicked()
+                            {
+                                self.dismissed_update_sha = None;
+                                if can_in_app {
+                                    self.controller.send(UiAction::RunAutoUpdate);
+                                } else {
+                                    open_url_in_browser(url);
+                                }
                             }
                         } else if rtl {
                             if ghost_compact_button(ui, "Later").clicked() {
                                 self.dismissed_update_sha = Some(tag.clone());
                             }
-                            if accent_compact_button(ui, "Download", true)
-                                .on_hover_text(
-                                    "Open GitHub Releases to download the latest installer",
-                                )
+                            if accent_compact_button(ui, primary_lbl, true)
+                                .on_hover_text(&hover_tip)
                                 .clicked()
                             {
-                                open_url_in_browser(url);
+                                if can_in_app {
+                                    self.controller.send(UiAction::RunAutoUpdate);
+                                } else {
+                                    open_url_in_browser(url);
+                                }
                             }
                         } else {
-                            if accent_compact_button(ui, "Download", true)
-                                .on_hover_text(
-                                    "Open GitHub Releases to download the latest installer",
-                                )
+                            if accent_compact_button(ui, primary_lbl, true)
+                                .on_hover_text(&hover_tip)
                                 .clicked()
                             {
-                                open_url_in_browser(url);
+                                if can_in_app {
+                                    self.controller.send(UiAction::RunAutoUpdate);
+                                } else {
+                                    open_url_in_browser(url);
+                                }
                             }
                             if ghost_compact_button(ui, "Later").clicked() {
                                 self.dismissed_update_sha = Some(tag.clone());
@@ -738,7 +828,9 @@ impl FlmpApp {
                             self.controller.send(UiAction::CheckForUpdates);
                         }
                     }
-                    UpdateState::Checking | UpdateState::Updating | UpdateState::Reverting => {}
+                    UpdateState::Checking
+                    | UpdateState::Updating { .. }
+                    | UpdateState::Reverting => {}
                 }
 
                 if !rtl

@@ -205,7 +205,7 @@ impl SessionRuntime {
                     let mut v = self.view.lock().unwrap();
                     if matches!(
                         v.update_state,
-                        UpdateState::Updating | UpdateState::Reverting
+                        UpdateState::Updating { .. } | UpdateState::Reverting
                     ) {
                         return;
                     }
@@ -229,18 +229,22 @@ impl SessionRuntime {
                 if !matches!(self.active_net, ActiveNet::None) {
                     return;
                 }
-                {
+                let prior_update_state = {
                     let mut v = self.view.lock().unwrap();
                     if matches!(
                         v.update_state,
-                        UpdateState::Updating | UpdateState::Reverting
+                        UpdateState::Updating { .. } | UpdateState::Reverting
                     ) {
                         return;
                     }
-                    v.update_state = UpdateState::Updating;
+                    let prev = v.update_state.clone();
+                    v.update_state = UpdateState::Updating {
+                        stage: "Starting update...".into(),
+                    };
                     v.error_banner = None;
-                    v.status_banner = Some("Pulling latest update from GitHub...".into());
-                }
+                    v.status_banner = None;
+                    prev
+                };
                 (self.repaint)();
                 let view_c = self.view.clone();
                 let dp = self.daemon_port.clone();
@@ -248,14 +252,28 @@ impl SessionRuntime {
                 let data_root_c = self.data_root.clone();
                 let repaint_c = self.repaint.clone();
                 tokio::task::spawn_blocking(move || {
-                    let res = pull_rebuild_and_restart(&data_root_c, || {
-                        let _ = install_and_provision(
-                            None,
-                            Some(&dp),
-                            Some(&fp),
-                            !is_fl_studio_running(),
-                        );
-                    });
+                    let stage_view = view_c.clone();
+                    let stage_repaint = repaint_c.clone();
+                    let res = run_auto_update(
+                        &data_root_c,
+                        &prior_update_state,
+                        move |stage| {
+                            let mut v = stage_view.lock().unwrap();
+                            v.update_state = UpdateState::Updating {
+                                stage: stage.to_string(),
+                            };
+                            drop(v);
+                            stage_repaint();
+                        },
+                        || {
+                            let _ = install_and_provision(
+                                None,
+                                Some(&dp),
+                                Some(&fp),
+                                !is_fl_studio_running(),
+                            );
+                        },
+                    );
                     let rb = load_rollback_info(&data_root_c);
                     let sha = current_local_short_sha();
                     let mut v = view_c.lock().unwrap();
@@ -273,11 +291,11 @@ impl SessionRuntime {
                         Ok(PullOutcome::ReadyToRestart { exe_path, repo }) => {
                             if matches!(v.mode, SessionMode::Idle) {
                                 drop(v);
-                                trigger_relaunch(&exe_path, Some(&repo));
+                                trigger_relaunch(&exe_path, repo.as_deref());
                             } else {
                                 v.update_state = UpdateState::UpToDate;
                                 v.status_banner = Some(
-                                    "Update built — restart FLMP after your session finishes."
+                                    "Update installed — restart FLMP after your session finishes."
                                         .into(),
                                 );
                             }
@@ -299,7 +317,7 @@ impl SessionRuntime {
                     let mut v = self.view.lock().unwrap();
                     if matches!(
                         v.update_state,
-                        UpdateState::Updating | UpdateState::Reverting
+                        UpdateState::Updating { .. } | UpdateState::Reverting
                     ) {
                         return;
                     }

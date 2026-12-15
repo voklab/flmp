@@ -278,6 +278,64 @@ pub(super) fn pulse_kind_for_color(dot_color: Color32) -> PulseKind {
     }
 }
 
+/// Crisp rotating circular loading wheel rendered with smooth continuous animation.
+pub(super) fn paint_loading_spinner(ui: &mut egui::Ui, diameter: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::hover());
+    ui.ctx().request_repaint();
+    let painter = ui.painter();
+    let center = rect.center();
+    let radius = (diameter * 0.5 - 1.5).max(3.0);
+    let stroke_w = (diameter * 0.14).clamp(1.6, 2.6);
+
+    // Subtle track circle
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(
+            stroke_w,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 38),
+        ),
+    );
+
+    // Smoothly rotating tapered arc (~235 degrees)
+    let t = ui.ctx().input(|i| i.time) as f32;
+    let start_angle = t * 6.2;
+    let sweep = std::f32::consts::TAU * 0.65;
+    let segments = 20usize;
+    let mut prev = Pos2::new(
+        center.x + radius * start_angle.cos(),
+        center.y + radius * start_angle.sin(),
+    );
+    for step in 1..=segments {
+        let frac = step as f32 / segments as f32;
+        let angle = start_angle + sweep * frac;
+        let pt = Pos2::new(
+            center.x + radius * angle.cos(),
+            center.y + radius * angle.sin(),
+        );
+        let alpha = (35.0 + 220.0 * frac * frac).min(255.0) as u8;
+        painter.line_segment(
+            [prev, pt],
+            Stroke::new(
+                stroke_w,
+                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha),
+            ),
+        );
+        prev = pt;
+    }
+    // Rounded glowing leading tip
+    painter.circle_filled(prev, stroke_w * 0.55, color);
+}
+
+pub(super) fn spinner_indicator(ui: &mut egui::Ui, color: Color32, label: &str) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        paint_loading_spinner(ui, 13.0, color);
+        truncated_label(ui, RichText::new(label).size(11.5).color(TEXT_SECONDARY));
+    })
+    .response
+}
+
 pub(super) fn render_shared_asset_row(ui: &mut egui::Ui, asset: &AssetUiEntry) {
     inset_row(ui, |ui| {
         let is_ready = asset.materialized_path.is_some();
