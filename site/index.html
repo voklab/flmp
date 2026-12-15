@@ -6,7 +6,7 @@
   <title>FLMP | FlowLink MultiPlayer for FL Studio</title>
   <meta
     name="description"
-    content="Real-time peer-to-peer multiplayer for FL Studio. Make beats together inside your own local FL Studio at the same time. Completely free with no subscriptions, no screen sharing, no accounts, and no cloud storage."
+    content="Real-time peer-to-peer multiplayer for FL Studio. Make beats together inside your own local FL Studio at the same time. Completely free and open source, with zero subscriptions, screen sharing, accounts, or cloud storage."
   />
   <meta name="theme-color" content="#111114" />
   <link rel="canonical" href="https://flmp.app/" />
@@ -20,7 +20,7 @@
   <meta property="og:title" content="FLMP | FlowLink MultiPlayer for FL Studio" />
   <meta
     property="og:description"
-    content="Make beats together inside your own local FL Studio at the same time. Completely free, encrypted P2P over iroh. No accounts, no screen sharing, no cloud storage."
+    content="Make beats together inside your own local FL Studio at the same time. Completely free and open source, encrypted peer-to-peer."
   />
   <meta property="og:image" content="https://flmp.app/assets/flmp-showcase.png" />
 
@@ -60,6 +60,7 @@
       <path d="M2.5 10.5V5.5M5.25 12V4M8 13V3M10.75 11.5v-7M13.5 9.5v-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
     </symbol>
   </svg>
+
   <div class="ambient-backdrop" aria-hidden="true">
     <div class="orb orb-platinum"></div>
     <div class="orb orb-emerald"></div>
@@ -78,8 +79,8 @@
       <div class="topbar-right">
         <nav class="nav-links" aria-label="Primary">
           <a href="#interface">Overview</a>
-          <a href="#how-it-works">How It Works</a>
           <a href="#sync">What Syncs</a>
+          <a href="#how-it-works">How It Works</a>
           <a href="#compatibility">Compatibility</a>
         </nav>
 
@@ -109,15 +110,15 @@
   </header>
 
   <div class="page-shell">
-    <main>
-      <section id="download" class="hero-section" aria-label="Overview and Download">
+    <main id="main-content">
+      <section id="download" class="hero-section" tabindex="-1" aria-label="Overview and Download">
         <div class="hero-grid">
           <div class="hero-copy" data-reveal>
             <h1 class="hero-title">Real-time multiplayer for FL Studio.</h1>
 
             <p class="hero-lead">
               Make beats together inside your own local FL Studio at the same time.
-              <strong>Completely free, with no subscriptions or paywalls</strong>, no screen sharing, no accounts, and no cloud storage.
+              <strong>Completely free and open source</strong>, with zero subscriptions, screen sharing, accounts, or cloud storage.
             </p>
 
             <div class="hero-actions">
@@ -142,7 +143,7 @@
             </p>
           </div>
 
-          <aside class="glass-card spotlight-surface download-card" aria-label="Download FLMP" data-reveal style="--reveal-delay: 80ms">
+          <aside class="glass-card spotlight-surface download-card" aria-label="Download FLMP" data-reveal style="--reveal-delay: 70ms">
             <div class="card-header-row">
               <h2 class="card-title">Download FLMP</h2>
               <span class="os-meta-stack">
@@ -154,10 +155,12 @@
             <div id="os-segmented" class="segmented" role="tablist" aria-label="Operating system">
               <div class="segmented-thumb" aria-hidden="true"></div>
               <button
+                id="os-tab-macos"
                 class="segmented-btn"
                 type="button"
                 role="tab"
                 aria-selected="true"
+                aria-controls="os-panel-macos"
                 data-value="macos"
               >
                 <svg class="os-icon" aria-hidden="true"><use href="#ic-apple"/></svg>
@@ -165,10 +168,12 @@
                 <span id="detected-macos" class="detected-badge" hidden>Detected</span>
               </button>
               <button
+                id="os-tab-windows"
                 class="segmented-btn"
                 type="button"
                 role="tab"
                 aria-selected="false"
+                aria-controls="os-panel-windows"
                 data-value="windows"
               >
                 <svg class="os-icon" aria-hidden="true"><use href="#ic-windows"/></svg>
@@ -178,14 +183,14 @@
             </div>
 
             <div class="os-panels">
-              <div class="os-panel is-active" data-os-panel="macos" role="tabpanel" aria-hidden="false">
+              <div id="os-panel-macos" class="os-panel is-active" data-os-panel="macos" role="tabpanel" aria-labelledby="os-tab-macos" aria-hidden="false">
                 <a
                   id="download-btn-macos"
                   class="btn-primary"
-                  href="https://github.com/voklab/flmp/releases/download/v0.1.0/FLMP-macos-arm64.dmg"
+                  href="https://github.com/voklab/flmp/releases/latest/download/FLMP-macos-arm64.dmg"
                 >
                   <svg class="os-icon-lg" aria-hidden="true"><use href="#ic-apple"/></svg>
-                  <span>Download for macOS (Apple Silicon)</span>
+                  <span>Download for macOS <span class="btn-arch-suffix">(Apple Silicon)</span></span>
                 </a>
 
                 <div class="btn-submeta">
@@ -193,7 +198,7 @@
                   <span>
                     <a
                       id="sha-link-macos"
-                      href="https://github.com/voklab/flmp/releases/download/v0.1.0/FLMP-macos-arm64.dmg.sha256"
+                      href="https://github.com/voklab/flmp/releases/latest/download/FLMP-macos-arm64.dmg.sha256"
                       target="_blank"
                       rel="noopener noreferrer"
                     >.sha256</a>
@@ -234,7 +239,7 @@
                     <span>First-launch note &amp; SHA-256 verification</span>
                     <svg class="accordion-chevron" aria-hidden="true"><use href="#ic-chevron"/></svg>
                   </button>
-                  <div id="first-launch-drawer-macos" class="drawer-body" data-open="false" aria-hidden="true">
+                  <div id="first-launch-drawer-macos" class="drawer-body" data-open="false" aria-hidden="true" inert>
                     <div class="drawer-content">
                       <div class="accordion-inner">
                         <p>
@@ -265,14 +270,14 @@
                 </div>
               </div>
 
-              <div class="os-panel" data-os-panel="windows" role="tabpanel" aria-hidden="true" inert>
+              <div id="os-panel-windows" class="os-panel" data-os-panel="windows" role="tabpanel" aria-labelledby="os-tab-windows" aria-hidden="true" inert>
                 <a
                   id="download-btn-windows"
                   class="btn-primary"
-                  href="https://github.com/voklab/flmp/releases/download/v0.1.0/FLMP-windows-x64.zip"
+                  href="https://github.com/voklab/flmp/releases/latest/download/FLMP-windows-x64.zip"
                 >
                   <svg class="os-icon-lg" aria-hidden="true"><use href="#ic-windows"/></svg>
-                  <span>Download for Windows 11 (x64)</span>
+                  <span>Download for Windows 11 <span class="btn-arch-suffix">(x64)</span></span>
                 </a>
 
                 <div class="btn-submeta">
@@ -280,7 +285,7 @@
                   <span>
                     <a
                       id="sha-link-windows"
-                      href="https://github.com/voklab/flmp/releases/download/v0.1.0/FLMP-windows-x64.zip.sha256"
+                      href="https://github.com/voklab/flmp/releases/latest/download/FLMP-windows-x64.zip.sha256"
                       target="_blank"
                       rel="noopener noreferrer"
                     >.sha256</a>
@@ -321,7 +326,7 @@
                     <span>First-launch note &amp; SHA-256 verification</span>
                     <svg class="accordion-chevron" aria-hidden="true"><use href="#ic-chevron"/></svg>
                   </button>
-                  <div id="first-launch-drawer-windows" class="drawer-body" data-open="false" aria-hidden="true">
+                  <div id="first-launch-drawer-windows" class="drawer-body" data-open="false" aria-hidden="true" inert>
                     <div class="drawer-content">
                       <div class="accordion-inner">
                         <p>
@@ -354,21 +359,26 @@
             </div>
           </aside>
         </div>
+
+        <a id="scroll-cue" class="scroll-cue" href="#interface" aria-label="Scroll to overview">
+          <svg width="18" height="18" aria-hidden="true"><use href="#ic-chevron"/></svg>
+        </a>
       </section>
 
-      <section id="interface" class="section" aria-labelledby="interface-heading">
+      <section id="interface" class="section" tabindex="-1" aria-labelledby="interface-heading">
         <div class="overview-grid">
-          <div class="stage-wrap" data-reveal>
+          <div class="stage-wrap">
             <div id="stage-frame" class="stage-frame stage-frame-single">
               <button
                 class="media-button"
                 type="button"
-                data-lightbox-src="assets/flmp-lobby.png"
+                data-lightbox-src="assets/flmp-lobby.webp"
                 data-lightbox-alt="FLMP Start Page"
                 aria-label="Inspect FLMP Start Page screenshot"
               >
                 <img decoding="async"
-                  src="assets/flmp-lobby.png"
+                  fetchpriority="high"
+                  src="assets/flmp-lobby.webp"
                   alt="FLMP Start Page showing FL Studio link, Host or Join toggle, and Previous Sessions"
                   width="968"
                   height="1776"
@@ -377,9 +387,9 @@
             </div>
           </div>
 
-          <div class="overview-copy" data-reveal style="--reveal-delay: 80ms">
+          <div class="overview-copy">
             <div>
-              <h2 id="interface-heading" class="section-title">Built to stay out of the way.</h2>
+              <h2 id="interface-heading" class="section-title">Built to stay out of the way</h2>
               <p class="section-sub">
                 Open FLMP, link your project, and start collaborating. Everything stays inside one quiet companion window while you work in FL Studio.
               </p>
@@ -415,7 +425,7 @@
           </div>
         </div>
 
-        <div id="guide-drawer" class="drawer-body" data-open="false" aria-hidden="true">
+        <div id="guide-drawer" class="drawer-body" data-open="false" aria-hidden="true" inert>
           <div class="drawer-content">
             <div class="guide-drawer-inner">
               <div class="glass-card guide-shell">
@@ -425,123 +435,146 @@
                   <div id="guide-segmented" class="segmented guide-tabs" role="tablist" aria-label="Tutorial steps">
                     <div class="segmented-thumb" aria-hidden="true"></div>
                     <button
+                      id="guide-tab-host"
                       class="segmented-btn"
                       type="button"
                       role="tab"
                       aria-selected="true"
+                      aria-controls="guide-panel-host"
                       data-value="host"
                     >Host (3 Clicks)</button>
                     <button
+                      id="guide-tab-join"
                       class="segmented-btn"
                       type="button"
                       role="tab"
                       aria-selected="false"
+                      aria-controls="guide-panel-join"
                       data-value="join"
                     >Join (4 Clicks)</button>
                     <button
+                      id="guide-tab-popup"
                       class="segmented-btn"
                       type="button"
                       role="tab"
                       aria-selected="false"
+                      aria-controls="guide-panel-popup"
                       data-value="popup"
                     >FL Popup</button>
                   </div>
                 </div>
 
-                <div class="guide-panel" data-guide="host" role="tabpanel">
-                  <div class="step-strip">
-                    <div class="step-item">
-                      <span class="step-num">01</span>
-                      <span class="step-text"><strong>Open your .flp in FL</strong> from the Project row so FLMP links to it.</span>
+                <div class="guide-panels">
+                  <div id="guide-panel-host" class="guide-panel is-active" data-guide="host" role="tabpanel" aria-labelledby="guide-tab-host" aria-hidden="false">
+                    <div class="guide-steps-col">
+                      <div class="step-strip">
+                        <div class="step-item">
+                          <span class="step-num">01</span>
+                          <span class="step-text"><strong>Open your .flp in FL</strong> from the Project row so FLMP links to it.</span>
+                        </div>
+                        <div class="step-item">
+                          <span class="step-num">02</span>
+                          <span class="step-text"><strong>Click Start Session</strong> in Local or Internet P2P mode.</span>
+                        </div>
+                        <div class="step-item">
+                          <span class="step-num">03</span>
+                          <span class="step-text"><strong>Copy Producer Invite</strong> (or Listen-Only) and send it privately.</span>
+                        </div>
+                      </div>
+                      <p class="guide-zoom-hint">Click the screenshot to inspect full size.</p>
                     </div>
-                    <div class="step-item">
-                      <span class="step-num">02</span>
-                      <span class="step-text"><strong>Click Start Session</strong> in Local or Internet P2P mode.</span>
-                    </div>
-                    <div class="step-item">
-                      <span class="step-num">03</span>
-                      <span class="step-text"><strong>Copy Producer Invite</strong> (or Listen-Only) and send it privately.</span>
+                    <div class="guide-media-wrap">
+                      <button
+                        class="media-button"
+                        type="button"
+                        data-lightbox-src="assets/guide-host.webp"
+                        data-lightbox-alt="Host a Session in 3 Clicks"
+                        aria-label="Inspect Host a Session visual guide"
+                      >
+                        <img decoding="async"
+                          src="assets/guide-host.webp"
+                          alt="Host a Session in 3 Clicks"
+                          width="2112"
+                          height="2024"
+                          loading="lazy"
+                        />
+                      </button>
                     </div>
                   </div>
-                  <button
-                    class="media-button"
-                    type="button"
-                    data-lightbox-src="assets/guide-host.png"
-                    data-lightbox-alt="Host a Session in 3 Clicks"
-                    aria-label="Inspect Host a Session visual guide"
-                  >
-                    <img decoding="async"
-                      src="assets/guide-host.png"
-                      alt="Host a Session in 3 Clicks"
-                      width="2112"
-                      height="2024"
-                      loading="lazy"
-                    />
-                  </button>
-                </div>
 
-                <div class="guide-panel" data-guide="join" role="tabpanel" hidden>
-                  <div class="step-strip">
-                    <div class="step-item">
-                      <span class="step-num">01</span>
-                      <span class="step-text"><strong>Switch to Join with Invite</strong> using the lobby toggle.</span>
+                  <div id="guide-panel-join" class="guide-panel" data-guide="join" role="tabpanel" aria-labelledby="guide-tab-join" aria-hidden="true" inert>
+                    <div class="guide-steps-col">
+                      <div class="step-strip">
+                        <div class="step-item">
+                          <span class="step-num">01</span>
+                          <span class="step-text"><strong>Switch to Join with Invite</strong> using the lobby toggle.</span>
+                        </div>
+                        <div class="step-item">
+                          <span class="step-num">02</span>
+                          <span class="step-text"><strong>Paste the flmp1... code</strong> your host sent you.</span>
+                        </div>
+                        <div class="step-item">
+                          <span class="step-num">03</span>
+                          <span class="step-text"><strong>Click Join Session</strong> to connect over encrypted P2P.</span>
+                        </div>
+                        <div class="step-item">
+                          <span class="step-num">04</span>
+                          <span class="step-text"><strong>Save &amp; Open in FL Studio</strong> when the shared .flp arrives.</span>
+                        </div>
+                      </div>
+                      <p class="guide-zoom-hint">Click the screenshot to inspect full size.</p>
                     </div>
-                    <div class="step-item">
-                      <span class="step-num">02</span>
-                      <span class="step-text"><strong>Paste the flmp1... code</strong> your host sent you.</span>
-                    </div>
-                    <div class="step-item">
-                      <span class="step-num">03</span>
-                      <span class="step-text"><strong>Click Join Session</strong> to connect over encrypted P2P.</span>
-                    </div>
-                    <div class="step-item">
-                      <span class="step-num">04</span>
-                      <span class="step-text"><strong>Save &amp; Open in FL Studio</strong> when the shared .flp arrives.</span>
+                    <div class="guide-media-wrap">
+                      <button
+                        class="media-button"
+                        type="button"
+                        data-lightbox-src="assets/guide-join.webp"
+                        data-lightbox-alt="Join a Session in 4 Clicks"
+                        aria-label="Inspect Join a Session visual guide"
+                      >
+                        <img decoding="async"
+                          src="assets/guide-join.webp"
+                          alt="Join a Session in 4 Clicks"
+                          width="2112"
+                          height="2024"
+                          loading="lazy"
+                        />
+                      </button>
                     </div>
                   </div>
-                  <button
-                    class="media-button"
-                    type="button"
-                    data-lightbox-src="assets/guide-join.png"
-                    data-lightbox-alt="Join a Session in 4 Clicks"
-                    aria-label="Inspect Join a Session visual guide"
-                  >
-                    <img decoding="async"
-                      src="assets/guide-join.png"
-                      alt="Join a Session in 4 Clicks"
-                      width="2112"
-                      height="2024"
-                      loading="lazy"
-                    />
-                  </button>
-                </div>
 
-                <div class="guide-panel" data-guide="popup" role="tabpanel" hidden>
-                  <div class="step-strip">
-                    <div class="step-item">
-                      <span class="step-num">01</span>
-                      <span class="step-text"><strong>Pick Reset project data folder</strong> if FL Studio shows this dialog on first open.</span>
+                  <div id="guide-panel-popup" class="guide-panel" data-guide="popup" role="tabpanel" aria-labelledby="guide-tab-popup" aria-hidden="true" inert>
+                    <div class="guide-steps-col">
+                      <div class="step-strip">
+                        <div class="step-item">
+                          <span class="step-num">01</span>
+                          <span class="step-text"><strong>Pick Reset project data folder</strong> if FL Studio shows this dialog on first open.</span>
+                        </div>
+                        <div class="step-item">
+                          <span class="step-num">02</span>
+                          <span class="step-text"><strong>Click Ok</strong>. Only happens once per shared project.</span>
+                        </div>
+                      </div>
+                      <p class="guide-zoom-hint">Click the screenshot to inspect full size.</p>
                     </div>
-                    <div class="step-item">
-                      <span class="step-num">02</span>
-                      <span class="step-text"><strong>Click Ok</strong>. Only happens once per shared project.</span>
+                    <div class="guide-media-wrap">
+                      <button
+                        class="media-button media-button-compact"
+                        type="button"
+                        data-lightbox-src="assets/guide-fl-popup.webp"
+                        data-lightbox-alt="Reset project data folder popup inside FL Studio"
+                        aria-label="Inspect FL Studio project data folder popup guide"
+                      >
+                        <img decoding="async"
+                          src="assets/guide-fl-popup.webp"
+                          alt="Reset project data folder popup inside FL Studio"
+                          width="1017"
+                          height="594"
+                          loading="lazy"
+                        />
+                      </button>
                     </div>
                   </div>
-                  <button
-                    class="media-button media-button-compact"
-                    type="button"
-                    data-lightbox-src="assets/guide-fl-popup.png"
-                    data-lightbox-alt="Reset project data folder popup inside FL Studio"
-                    aria-label="Inspect FL Studio project data folder popup guide"
-                  >
-                    <img decoding="async"
-                      src="assets/guide-fl-popup.png"
-                      alt="Reset project data folder popup inside FL Studio"
-                      width="1017"
-                      height="594"
-                      loading="lazy"
-                    />
-                  </button>
                 </div>
               </div>
             </div>
@@ -549,153 +582,10 @@
         </div>
       </section>
 
-      <section id="how-it-works" class="section" aria-labelledby="how-heading">
+      <section id="sync" class="section" tabindex="-1" aria-labelledby="sync-heading">
         <div class="section-header" data-reveal>
           <div>
-            <h2 id="how-heading" class="section-title">How it works.</h2>
-            <p class="section-sub">Your FL Studio talks to FLMP locally using official scripting and virtual MIDI, then syncs straight to your collaborator over encrypted peer-to-peer.</p>
-          </div>
-        </div>
-
-        <div class="glass-card spotlight-surface arch-card" data-reveal>
-          <div class="arch-flow" aria-label="FLMP peer-to-peer architecture diagram">
-            <div class="arch-node">
-              <div class="arch-node-head">
-                <span class="arch-node-title-wrap">
-                  <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <rect x="2" y="2.5" width="12" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.4" />
-                    <path d="M5.5 13.5h5M8 11v2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-                  </svg>
-                  <h3 class="arch-node-title">Host Studio</h3>
-                </span>
-                <span class="mono-tag mono-tag-live">Local</span>
-              </div>
-              <p class="arch-node-sub">Your FL Studio runs locally with full DSP and audio.</p>
-              <div class="arch-stack">
-                <div class="arch-layer">
-                  <span class="arch-layer-label">FL Studio 2026.2+</span>
-                  <span class="arch-layer-detail">Official Python Controller &amp; Piano Roll API</span>
-                </div>
-                <div class="arch-layer">
-                  <span class="arch-layer-label">OS Virtual MIDI Link</span>
-                  <span class="arch-layer-detail">CoreMIDI (Mac) or MIDI Services (Win 11)</span>
-                </div>
-                <div class="arch-layer arch-layer-emerald">
-                  <span class="arch-layer-label">FLMP App (Rust)</span>
-                  <span class="arch-layer-detail">Orders live edits, hashes files &amp; keeps backups</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="arch-connector" aria-hidden="true">
-              <svg class="arch-connector-desktop" viewBox="0 0 44 120" fill="none">
-                <line x1="2" y1="30" x2="42" y2="30" stroke="#34d399" stroke-opacity="0.78" stroke-width="2" class="flow-dash" />
-                <line x1="2" y1="60" x2="42" y2="60" stroke="#a78bfa" stroke-opacity="0.72" stroke-width="2" class="flow-dash-slow" />
-                <line x1="2" y1="90" x2="42" y2="90" stroke="#e4e4e7" stroke-opacity="0.48" stroke-width="1.8" class="flow-dash-slow" />
-              </svg>
-              <svg class="arch-connector-mobile" viewBox="0 0 140 36" fill="none">
-                <line x1="42" y1="2" x2="42" y2="34" stroke="#34d399" stroke-opacity="0.78" stroke-width="2" class="flow-dash" />
-                <line x1="70" y1="2" x2="70" y2="34" stroke="#a78bfa" stroke-opacity="0.72" stroke-width="2" class="flow-dash-slow" />
-                <line x1="98" y1="2" x2="98" y2="34" stroke="#e4e4e7" stroke-opacity="0.48" stroke-width="1.8" class="flow-dash-slow" />
-              </svg>
-            </div>
-
-            <div class="arch-node arch-node-p2p">
-              <div class="arch-node-head">
-                <span class="arch-node-title-wrap">
-                  <svg class="ui-icon ui-icon-emerald" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M8 1.75 13 3.75v4.1c0 3.15-2.1 5.6-5 6.65-2.9-1.05-5-3.5-5-6.65v-4.1L8 1.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-                    <path d="M5.75 8.1 7.3 9.65 10.4 6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                  <h3 class="arch-node-title">Encrypted P2P Tunnel</h3>
-                </span>
-                <span class="mono-tag mono-tag-live">iroh QUIC</span>
-              </div>
-              <p class="arch-node-sub">Direct computer-to-computer link pinned to the invite key. Zero cloud storage.</p>
-              <div class="arch-stack">
-                <div class="arch-layer arch-layer-emerald">
-                  <span class="arch-layer-label">Live Control Lane</span>
-                  <span class="arch-layer-detail">Faders, pan, tempo &amp; steps via priority QUIC</span>
-                </div>
-                <div class="arch-layer arch-layer-violet">
-                  <span class="arch-layer-label">Piano Roll Lane</span>
-                  <span class="arch-layer-detail">Melodies, chords &amp; velocity in focus-safe queue</span>
-                </div>
-                <div class="arch-layer arch-layer-platinum">
-                  <span class="arch-layer-label">Verified File Lane</span>
-                  <span class="arch-layer-detail">zstd .flp deltas &amp; BLAKE3 chunked audio stems</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="arch-connector" aria-hidden="true">
-              <svg class="arch-connector-desktop" viewBox="0 0 44 120" fill="none">
-                <line x1="2" y1="30" x2="42" y2="30" stroke="#34d399" stroke-opacity="0.78" stroke-width="2" class="flow-dash" />
-                <line x1="2" y1="60" x2="42" y2="60" stroke="#a78bfa" stroke-opacity="0.72" stroke-width="2" class="flow-dash-slow" />
-                <line x1="2" y1="90" x2="42" y2="90" stroke="#e4e4e7" stroke-opacity="0.48" stroke-width="1.8" class="flow-dash-slow" />
-              </svg>
-              <svg class="arch-connector-mobile" viewBox="0 0 140 36" fill="none">
-                <line x1="42" y1="2" x2="42" y2="34" stroke="#34d399" stroke-opacity="0.78" stroke-width="2" class="flow-dash" />
-                <line x1="70" y1="2" x2="70" y2="34" stroke="#a78bfa" stroke-opacity="0.72" stroke-width="2" class="flow-dash-slow" />
-                <line x1="98" y1="2" x2="98" y2="34" stroke="#e4e4e7" stroke-opacity="0.48" stroke-width="1.8" class="flow-dash-slow" />
-              </svg>
-            </div>
-
-            <div class="arch-node">
-              <div class="arch-node-head">
-                <span class="arch-node-title-wrap">
-                  <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <rect x="2" y="2.5" width="12" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.4" />
-                    <path d="M5.5 13.5h5M8 11v2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-                  </svg>
-                  <h3 class="arch-node-title">Collaborator Studio</h3>
-                </span>
-                <span class="mono-tag mono-tag-neutral">Local</span>
-              </div>
-              <p class="arch-node-sub">Independent Play/Pause. Incoming files require 1-click approval.</p>
-              <div class="arch-stack">
-                <div class="arch-layer arch-layer-emerald">
-                  <span class="arch-layer-label">FLMP App (Rust)</span>
-                  <span class="arch-layer-detail">Verifies Ed25519 TLS, quarantines .flp updates</span>
-                </div>
-                <div class="arch-layer">
-                  <span class="arch-layer-label">OS Virtual MIDI Link</span>
-                  <span class="arch-layer-detail">No third-party virtual MIDI drivers needed</span>
-                </div>
-                <div class="arch-layer">
-                  <span class="arch-layer-label">FL Studio 2026.2+</span>
-                  <span class="arch-layer-detail">Applies live tweaks &amp; opens approved projects</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="arch-legend">
-            <div class="legend-item">
-              <span class="legend-swatch swatch-emerald" aria-hidden="true"></span>
-              <span class="legend-text"><strong>Instant controls:</strong> 240-byte CRC-checked SysEx frames keep mixer &amp; tempo in sync with minimal latency.</span>
-            </div>
-            <div class="legend-item">
-              <span class="legend-swatch swatch-violet" aria-hidden="true"></span>
-              <span class="legend-text"><strong>Piano Roll notes:</strong> Synced cleanly through FL Studio's official note script without touching DAW memory.</span>
-            </div>
-            <div class="legend-item">
-              <span class="legend-swatch swatch-platinum" aria-hidden="true"></span>
-              <span class="legend-text"><strong>Safe project updates:</strong> Saved <code>.flp</code> files are inspected and backed up to <code>FLMP_Backups/</code> before opening.</span>
-            </div>
-          </div>
-
-          <div class="arch-foot">
-            <span>Public relays are only used as encrypted packet forwarders if a home router blocks direct NAT connections.</span>
-            <a href="https://github.com/voklab/flmp/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Read full developer architecture &rarr;</a>
-          </div>
-        </div>
-      </section>
-
-      <section id="sync" class="section" aria-labelledby="sync-heading">
-        <div class="section-header" data-reveal>
-          <div>
-            <h2 id="sync-heading" class="section-title">What syncs.</h2>
+            <h2 id="sync-heading" class="section-title">What syncs</h2>
             <p class="section-sub">Every producer runs FL Studio locally with full DSP and independent Play/Pause.</p>
           </div>
         </div>
@@ -706,9 +596,9 @@
               <span class="sync-card-title-wrap">
                 <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <path d="M3.5 2.5v11M8 2.5v11M12.5 2.5v11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-                  <circle cx="3.5" cy="5.5" r="1.5" fill="#09090b" stroke="currentColor" stroke-width="1.4" />
-                  <circle cx="8" cy="10.5" r="1.5" fill="#09090b" stroke="currentColor" stroke-width="1.4" />
-                  <circle cx="12.5" cy="6.5" r="1.5" fill="#09090b" stroke="currentColor" stroke-width="1.4" />
+                  <circle cx="3.5" cy="5.5" r="1.5" fill="#111114" stroke="currentColor" stroke-width="1.4" />
+                  <circle cx="8" cy="10.5" r="1.5" fill="#111114" stroke="currentColor" stroke-width="1.4" />
+                  <circle cx="12.5" cy="6.5" r="1.5" fill="#111114" stroke="currentColor" stroke-width="1.4" />
                 </svg>
                 <h3 class="sync-card-title">Mixer, Faders, Tempo &amp; Steps</h3>
               </span>
@@ -719,7 +609,7 @@
             </p>
           </article>
 
-          <article class="glass-card spotlight-surface sync-card" data-reveal style="--reveal-delay: 70ms">
+          <article class="glass-card spotlight-surface sync-card" data-reveal style="--reveal-delay: 60ms">
             <div class="sync-card-top">
               <span class="sync-card-title-wrap">
                 <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -735,7 +625,7 @@
             </p>
           </article>
 
-          <article class="glass-card spotlight-surface sync-card" data-reveal style="--reveal-delay: 140ms">
+          <article class="glass-card spotlight-surface sync-card" data-reveal style="--reveal-delay: 120ms">
             <div class="sync-card-top">
               <span class="sync-card-title-wrap">
                 <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -752,7 +642,7 @@
             </p>
           </article>
 
-          <article class="glass-card spotlight-surface sync-card" data-reveal style="--reveal-delay: 210ms">
+          <article class="glass-card spotlight-surface sync-card" data-reveal style="--reveal-delay: 180ms">
             <div class="sync-card-top">
               <span class="sync-card-title-wrap">
                 <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -770,10 +660,149 @@
         </div>
       </section>
 
-      <section id="compatibility" class="section" aria-labelledby="compat-heading">
+      <section id="how-it-works" class="section" tabindex="-1" aria-labelledby="how-heading">
         <div class="section-header" data-reveal>
           <div>
-            <h2 id="compat-heading" class="section-title">Compatibility.</h2>
+            <h2 id="how-heading" class="section-title">How it works</h2>
+            <p class="section-sub">FL Studio talks to FLMP locally using official scripting and built-in virtual MIDI, then syncs directly to your collaborator over an encrypted connection.</p>
+          </div>
+        </div>
+
+        <div class="glass-card spotlight-surface arch-card" data-reveal>
+          <div class="arch-flow" role="img" aria-label="Diagram showing Host Studio connected through an encrypted peer-to-peer tunnel to Collaborator Studio across live control, Piano Roll, and verified file lanes">
+            <div class="arch-node">
+              <div class="arch-node-head">
+                <span class="arch-node-title-wrap">
+                  <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <rect x="2" y="2.5" width="12" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.4" />
+                    <path d="M5.5 13.5h5M8 11v2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                  </svg>
+                  <h3 class="arch-node-title">Host Studio</h3>
+                </span>
+                <span class="mono-tag mono-tag-neutral">Local</span>
+              </div>
+              <p class="arch-node-sub">Your FL Studio runs locally with full DSP and audio.</p>
+              <div class="arch-stack">
+                <div class="arch-layer">
+                  <span class="arch-layer-label">FL Studio 2026.2+</span>
+                  <span class="arch-layer-detail">Official Python controller &amp; Piano Roll scripts</span>
+                </div>
+                <div class="arch-layer">
+                  <span class="arch-layer-label">Built-in Virtual MIDI</span>
+                  <span class="arch-layer-detail">CoreMIDI on macOS or MIDI Services on Windows 11</span>
+                </div>
+                <div class="arch-layer arch-layer-emerald">
+                  <span class="arch-layer-label">FLMP Companion App</span>
+                  <span class="arch-layer-detail">Orders live edits, verifies files &amp; keeps backups</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="arch-connector" aria-hidden="true">
+              <svg class="arch-connector-desktop" viewBox="0 0 44 120" fill="none">
+                <line x1="2" y1="60" x2="42" y2="60" stroke="#34d399" stroke-opacity="0.7" stroke-width="2" stroke-dasharray="4 5" />
+                <path d="M35 54l6 6-6 6" stroke="#34d399" stroke-opacity="0.75" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <svg class="arch-connector-mobile" viewBox="0 0 140 36" fill="none">
+                <line x1="70" y1="2" x2="70" y2="32" stroke="#34d399" stroke-opacity="0.7" stroke-width="2" stroke-dasharray="4 5" />
+                <path d="M64 26l6 6 6-6" stroke="#34d399" stroke-opacity="0.75" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+
+            <div class="arch-node arch-node-p2p">
+              <div class="arch-node-head">
+                <span class="arch-node-title-wrap">
+                  <svg class="ui-icon ui-icon-emerald" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M8 1.75 13 3.75v4.1c0 3.15-2.1 5.6-5 6.65-2.9-1.05-5-3.5-5-6.65v-4.1L8 1.75Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+                    <path d="M5.75 8.1 7.3 9.65 10.4 6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <h3 class="arch-node-title">Encrypted P2P Tunnel</h3>
+                </span>
+                <span class="mono-tag mono-tag-live">Direct P2P</span>
+              </div>
+              <p class="arch-node-sub">Direct computer-to-computer link via iroh, locked to your invite code. Zero cloud storage.</p>
+              <div class="arch-stack">
+                <div class="arch-layer arch-layer-emerald">
+                  <span class="arch-layer-label">Live Control Lane</span>
+                  <span class="arch-layer-detail">Mixer, faders, pan, tempo &amp; step sequencer</span>
+                </div>
+                <div class="arch-layer arch-layer-violet">
+                  <span class="arch-layer-label">Piano Roll Lane</span>
+                  <span class="arch-layer-detail">Melodies, chords &amp; velocity in a focus-safe queue</span>
+                </div>
+                <div class="arch-layer arch-layer-platinum">
+                  <span class="arch-layer-label">Verified File Lane</span>
+                  <span class="arch-layer-detail">Compressed .flp patches &amp; verified audio stems</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="arch-connector" aria-hidden="true">
+              <svg class="arch-connector-desktop" viewBox="0 0 44 120" fill="none">
+                <line x1="2" y1="60" x2="42" y2="60" stroke="#34d399" stroke-opacity="0.7" stroke-width="2" stroke-dasharray="4 5" />
+                <path d="M35 54l6 6-6 6" stroke="#34d399" stroke-opacity="0.75" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <svg class="arch-connector-mobile" viewBox="0 0 140 36" fill="none">
+                <line x1="70" y1="2" x2="70" y2="32" stroke="#34d399" stroke-opacity="0.7" stroke-width="2" stroke-dasharray="4 5" />
+                <path d="M64 26l6 6 6-6" stroke="#34d399" stroke-opacity="0.75" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+
+            <div class="arch-node">
+              <div class="arch-node-head">
+                <span class="arch-node-title-wrap">
+                  <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <rect x="2" y="2.5" width="12" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.4" />
+                    <path d="M5.5 13.5h5M8 11v2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                  </svg>
+                  <h3 class="arch-node-title">Collaborator Studio</h3>
+                </span>
+                <span class="mono-tag mono-tag-neutral">Local</span>
+              </div>
+              <p class="arch-node-sub">Independent Play/Pause. Incoming files require 1-click approval.</p>
+              <div class="arch-stack">
+                <div class="arch-layer arch-layer-emerald">
+                  <span class="arch-layer-label">FLMP Companion App</span>
+                  <span class="arch-layer-detail">Checks signatures &amp; stages incoming .flp safely</span>
+                </div>
+                <div class="arch-layer">
+                  <span class="arch-layer-label">Built-in Virtual MIDI</span>
+                  <span class="arch-layer-detail">No third-party virtual MIDI drivers needed</span>
+                </div>
+                <div class="arch-layer">
+                  <span class="arch-layer-label">FL Studio 2026.2+</span>
+                  <span class="arch-layer-detail">Applies live tweaks &amp; opens approved projects</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="arch-legend">
+            <div class="legend-item">
+              <span class="legend-swatch swatch-emerald" aria-hidden="true"></span>
+              <span class="legend-text"><strong>Instant controls:</strong> Lightweight SysEx messages keep mixer &amp; tempo synced with minimal latency.</span>
+            </div>
+            <div class="legend-item">
+              <span class="legend-swatch swatch-violet" aria-hidden="true"></span>
+              <span class="legend-text"><strong>Piano Roll notes:</strong> Synced cleanly through FL Studio's official note script without patching the DAW.</span>
+            </div>
+            <div class="legend-item">
+              <span class="legend-swatch swatch-platinum" aria-hidden="true"></span>
+              <span class="legend-text"><strong>Safe project updates:</strong> Saved <code>.flp</code> files are inspected and backed up to <code>FLMP_Backups/</code> before opening.</span>
+            </div>
+          </div>
+
+          <div class="arch-foot">
+            <span>Public relays only forward encrypted packets if a home router blocks direct connections.</span>
+            <a href="https://github.com/voklab/flmp/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Read full developer architecture &rarr;</a>
+          </div>
+        </div>
+      </section>
+
+      <section id="compatibility" class="section" tabindex="-1" aria-labelledby="compat-heading">
+        <div class="section-header" data-reveal>
+          <div>
+            <h2 id="compat-heading" class="section-title">Compatibility</h2>
             <p class="section-sub">Check your operating system and FL Studio version before starting a session. Windows and macOS producers can collaborate together seamlessly.</p>
           </div>
         </div>
@@ -837,7 +866,7 @@
             </div>
           </div>
 
-          <div class="glass-card spotlight-surface compat-card" data-reveal style="--reveal-delay: 80ms">
+          <div class="glass-card spotlight-surface compat-card" data-reveal style="--reveal-delay: 70ms">
             <div class="card-header-row">
               <h3 class="card-title">FL Studio Versions</h3>
             </div>
@@ -899,10 +928,10 @@
         </div>
       </section>
 
-      <section id="caveats" class="section" aria-labelledby="caveats-heading">
+      <section id="caveats" class="section" tabindex="-1" aria-labelledby="caveats-heading">
         <div class="section-header" data-reveal>
           <div>
-            <h2 id="caveats-heading" class="section-title">Good to know.</h2>
+            <h2 id="caveats-heading" class="section-title">Good to know</h2>
             <p class="section-sub">A few honest trade-offs of local-first peer-to-peer collaboration.</p>
           </div>
         </div>
@@ -941,7 +970,7 @@
               <span>Piano Roll focus behavior &amp; local backups</span>
               <svg class="accordion-chevron" aria-hidden="true"><use href="#ic-chevron"/></svg>
             </button>
-            <div id="more-notes-drawer" class="drawer-body" data-open="false" aria-hidden="true">
+            <div id="more-notes-drawer" class="drawer-body" data-open="false" aria-hidden="true" inert>
               <div class="drawer-content">
                 <div class="accordion-inner">
                   <p>
@@ -979,9 +1008,9 @@
     </footer>
   </div>
 
-  <div id="sr-status" class="sr-only" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;"></div>
+  <div id="sr-status" class="sr-only" aria-live="polite"></div>
 
-  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Screenshot preview">
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Screenshot preview" inert>
     <div class="lightbox-inner">
       <div class="lightbox-bar">
         <span id="lightbox-caption" class="lightbox-caption"></span>

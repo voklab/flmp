@@ -4,30 +4,30 @@
   const REPO = "voklab/flmp";
   const FALLBACK_TAG = "v0.1.0";
   const RELEASES_BASE = `https://github.com/${REPO}/releases`;
-  const FALLBACK_DOWNLOAD_BASE = `${RELEASES_BASE}/download/${FALLBACK_TAG}`;
+  const LATEST_DOWNLOAD_BASE = `${RELEASES_BASE}/latest/download`;
 
+  const detected = detectOS();
   const state = {
-    os: detectOS(),
-    detectedOs: null,
+    os: detected.os,
+    detectedOs: detected.matched ? detected.os : null,
     guideTab: "host",
     release: {
       tag: FALLBACK_TAG,
-      htmlUrl: `${RELEASES_BASE}/tag/${FALLBACK_TAG}`,
+      htmlUrl: `${RELEASES_BASE}/latest`,
       macos: {
         name: "FLMP-macos-arm64.dmg",
-        url: `${FALLBACK_DOWNLOAD_BASE}/FLMP-macos-arm64.dmg`,
-        shaUrl: `${FALLBACK_DOWNLOAD_BASE}/FLMP-macos-arm64.dmg.sha256`,
+        url: `${LATEST_DOWNLOAD_BASE}/FLMP-macos-arm64.dmg`,
+        shaUrl: `${LATEST_DOWNLOAD_BASE}/FLMP-macos-arm64.dmg.sha256`,
         size: null,
       },
       windows: {
         name: "FLMP-windows-x64.zip",
-        url: `${FALLBACK_DOWNLOAD_BASE}/FLMP-windows-x64.zip`,
-        shaUrl: `${FALLBACK_DOWNLOAD_BASE}/FLMP-windows-x64.zip.sha256`,
+        url: `${LATEST_DOWNLOAD_BASE}/FLMP-windows-x64.zip`,
+        shaUrl: `${LATEST_DOWNLOAD_BASE}/FLMP-windows-x64.zip.sha256`,
         size: null,
       },
     },
   };
-  state.detectedOs = state.os;
 
   const OS_REQUIREMENT = {
     macos: "macOS 14+ ARM64",
@@ -46,8 +46,16 @@
     const platform = (navigator.platform || "").toLowerCase();
     const ua = (navigator.userAgent || "").toLowerCase();
     const combined = `${uaDataPlatform} ${platform} ${ua}`;
-    if (combined.includes("win")) return "windows";
-    return "macos";
+    if (combined.includes("win")) return { os: "windows", matched: true };
+    if (
+      (combined.includes("mac") || combined.includes("darwin")) &&
+      !combined.includes("iphone") &&
+      !combined.includes("ipad") &&
+      !combined.includes("ipod")
+    ) {
+      return { os: "macos", matched: true };
+    }
+    return { os: "macos", matched: false };
   }
 
   function formatBytes(bytes) {
@@ -98,7 +106,7 @@
       });
     });
 
-    window.addEventListener("resize", () => updateSegmentedThumb(container));
+    window.addEventListener("resize", () => updateSegmentedThumb(container), { passive: true });
     return {
       select,
       sync: () => updateSegmentedThumb(container),
@@ -122,6 +130,7 @@
       const verMeta = document.getElementById(`download-version-${os}`);
       const assetMeta = document.getElementById(`asset-meta-${os}`);
       const shaLink = document.getElementById(`sha-link-${os}`);
+      const shaCmd = document.getElementById(`sha-cmd-${os}`);
 
       if (cta) cta.href = asset.url;
       if (verMeta) {
@@ -130,6 +139,12 @@
       }
       if (assetMeta) assetMeta.textContent = `${asset.name} • ${OS_REQUIREMENT[os]}`;
       if (shaLink) shaLink.href = asset.shaUrl;
+      if (shaCmd) {
+        shaCmd.textContent =
+          os === "macos"
+            ? `shasum -a 256 -c ${asset.name}.sha256`
+            : `Get-FileHash ${asset.name} -Algorithm SHA256`;
+      }
     }
   }
 
@@ -148,116 +163,44 @@
     });
   }
 
-  function renderGuideTab(tabKey, animate) {
+  function renderGuideTab(tabKey) {
     state.guideTab = tabKey;
     document.querySelectorAll(".guide-panel").forEach((panel) => {
-      const active = panel.dataset.guide === tabKey;
-      panel.hidden = !active;
-      panel.classList.remove("is-entering");
-      if (active && animate && !prefersReducedMotion()) {
-        void panel.offsetWidth;
-        panel.classList.add("is-entering");
-      }
+      const isActive = panel.dataset.guide === tabKey;
+      panel.classList.toggle("is-active", isActive);
+      panel.setAttribute("aria-hidden", isActive ? "false" : "true");
+      panel.inert = !isActive;
     });
   }
 
-  let activeScrollRaf = 0;
-  function cancelSmoothScroll() {
-    if (activeScrollRaf) {
-      cancelAnimationFrame(activeScrollRaf);
-      activeScrollRaf = 0;
-    }
-  }
-
-  function smoothScrollTo(targetY, durationMs) {
-    cancelSmoothScroll();
-    const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-    const destY = Math.min(maxY, Math.max(0, Math.round(targetY)));
-
-    if (prefersReducedMotion() || durationMs <= 0) {
-      window.scrollTo(0, destY);
-      return;
-    }
-
-    const startY = window.scrollY || 0;
-    const delta = destY - startY;
-    if (Math.abs(delta) < 2) return;
-
-    const startTime = performance.now();
-    const stopOnUserInput = () => cancelSmoothScroll();
-    window.addEventListener("wheel", stopOnUserInput, { passive: true, once: true });
-    window.addEventListener("touchstart", stopOnUserInput, { passive: true, once: true });
-
-    function step(now) {
-      const t = Math.min(1, (now - startTime) / durationMs);
-      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-      window.scrollTo(0, startY + delta * eased);
-      if (t < 1) {
-        activeScrollRaf = requestAnimationFrame(step);
-      } else {
-        activeScrollRaf = 0;
-        window.removeEventListener("wheel", stopOnUserInput);
-        window.removeEventListener("touchstart", stopOnUserInput);
-      }
-    }
-
-    activeScrollRaf = requestAnimationFrame(step);
-  }
-
-  function setupGuideDrawer(guideControl, onLayoutChange) {
-    const toggleBtn = document.getElementById("guide-toggle-btn");
-    const toggleLabel = document.getElementById("guide-toggle-label");
-    const drawer = document.getElementById("guide-drawer");
-    const topbar = document.getElementById("topbar");
-    if (!toggleBtn || !drawer) return;
-
-    toggleBtn.addEventListener("click", () => {
-      const nextOpen = drawer.dataset.open !== "true";
-      drawer.dataset.open = nextOpen ? "true" : "false";
-      drawer.setAttribute("aria-hidden", nextOpen ? "false" : "true");
-      toggleBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
-      if (toggleLabel) {
-        toggleLabel.textContent = nextOpen ? "Hide Visual Guide" : "How to use?";
-      }
-      if (nextOpen) {
-        requestAnimationFrame(() => guideControl.sync());
-        setTimeout(() => {
-          const headerH = topbar ? topbar.offsetHeight : 64;
-          const targetTop = drawer.getBoundingClientRect().top + window.scrollY - headerH - 16;
-          smoothScrollTo(targetTop, 960);
-        }, 110);
-      }
-      if (typeof onLayoutChange === "function") {
-        setTimeout(onLayoutChange, 380);
-      }
-    });
-  }
-
-  function setAccordionState(acc, nextOpen) {
-    const trigger = acc.querySelector(".accordion-trigger");
-    const body = acc.querySelector(".drawer-body");
-    if (!trigger || !body) return;
-    acc.dataset.open = nextOpen ? "true" : "false";
+  function setDrawerOpen(body, trigger, nextOpen) {
     body.dataset.open = nextOpen ? "true" : "false";
-    trigger.setAttribute("aria-expanded", nextOpen ? "true" : "false");
     body.setAttribute("aria-hidden", nextOpen ? "false" : "true");
+    body.inert = !nextOpen;
+    if (trigger) trigger.setAttribute("aria-expanded", nextOpen ? "true" : "false");
   }
 
   function setupAccordions() {
     document.querySelectorAll(".accordion").forEach((acc) => {
       const trigger = acc.querySelector(".accordion-trigger");
-      if (!trigger) return;
+      const body = acc.querySelector(".drawer-body");
+      if (!trigger || !body) return;
+      body.inert = acc.dataset.open !== "true";
 
       trigger.addEventListener("click", () => {
         const nextOpen = acc.dataset.open !== "true";
         const group = acc.dataset.syncGroup;
-        if (group) {
-          document.querySelectorAll(`.accordion[data-sync-group="${group}"]`).forEach((peer) => {
-            setAccordionState(peer, nextOpen);
-          });
-        } else {
-          setAccordionState(acc, nextOpen);
-        }
+        const targets = group
+          ? document.querySelectorAll(`.accordion[data-sync-group="${group}"]`)
+          : [acc];
+        targets.forEach((peer) => {
+          peer.dataset.open = nextOpen ? "true" : "false";
+          setDrawerOpen(
+            peer.querySelector(".drawer-body"),
+            peer.querySelector(".accordion-trigger"),
+            nextOpen
+          );
+        });
       });
     });
   }
@@ -349,10 +292,12 @@
     const cards = Array.from(document.querySelectorAll(".spotlight-surface"));
     const rects = new WeakMap();
 
+    let rectsDirty = false;
+
     window.addEventListener(
       "scroll",
       () => {
-        cards.forEach((c) => rects.delete(c));
+        rectsDirty = true;
       },
       { passive: true }
     );
@@ -364,14 +309,16 @@
 
       card.addEventListener("pointerenter", () => {
         rects.set(card, card.getBoundingClientRect());
+        rectsDirty = false;
         card.style.setProperty("--spot-opacity", "1");
       });
 
       card.addEventListener("pointermove", (event) => {
-        let rect = rects.get(card);
+        let rect = rectsDirty ? null : rects.get(card);
         if (!rect) {
           rect = card.getBoundingClientRect();
           rects.set(card, rect);
+          rectsDirty = false;
         }
         latestX = event.clientX - rect.left;
         latestY = event.clientY - rect.top;
@@ -391,14 +338,15 @@
     });
   }
 
-  function setupScrollChoreography() {
+  function setupScrollChoreography(guideControl) {
     const topbar = document.getElementById("topbar");
+    const mainEl = document.getElementById("main-content");
+    const scrollCue = document.getElementById("scroll-cue");
     const overviewGrid = document.querySelector(".overview-grid");
-    const stageWrap = document.querySelector(".stage-wrap");
     const stageFrame = document.getElementById("stage-frame");
     const overviewCopy = document.querySelector(".overview-copy");
     const navLinks = Array.from(document.querySelectorAll(".nav-links a[href^='#']"));
-    const allAnchorLinks = Array.from(document.querySelectorAll(".topbar a[href^='#']"));
+    const allAnchorLinks = Array.from(document.querySelectorAll(".topbar a[href^='#'], #scroll-cue"));
     const sections = navLinks
       .map((link) => ({
         link,
@@ -407,15 +355,329 @@
       }))
       .filter((entry) => entry.el);
 
-    function measureSections() {
+    const layout = {
+      vh: window.innerHeight || 800,
+      vw: window.innerWidth || 1200,
+      headerH: 65,
+      gridTop: 0,
+      gridH: 0,
+      stageH: 0,
+      maxScroll: 0,
+    };
+
+    const snapIds = ["#download", "#interface", "#sync", "#how-it-works", "#compatibility"];
+    const sectionMetrics = new Map();
+
+    function measureLayout() {
+      const y = window.scrollY || 0;
+      layout.vh = window.innerHeight || 800;
+      layout.vw = window.innerWidth || 1200;
+      layout.headerH = topbar ? topbar.offsetHeight : 65;
+      layout.maxScroll = Math.max(0, document.documentElement.scrollHeight - layout.vh);
+      document.documentElement.style.setProperty("--header-h", `${layout.headerH}px`);
+      document.documentElement.style.setProperty("--sticky-offset", `${layout.headerH + 19}px`);
+
       sections.forEach((entry) => {
-        entry.top = entry.el.offsetTop;
+        entry.top = entry.el.getBoundingClientRect().top + y;
+      });
+      if (overviewGrid && stageFrame) {
+        layout.gridTop = overviewGrid.getBoundingClientRect().top + y;
+        layout.gridH = overviewGrid.offsetHeight;
+        layout.stageH = stageFrame.offsetHeight;
+      }
+
+      sectionMetrics.clear();
+      snapIds.forEach((id) => {
+        const el = document.querySelector(id);
+        if (!el) return;
+        sectionMetrics.set(id, {
+          top: el.getBoundingClientRect().top + y,
+          height: el.offsetHeight,
+        });
       });
     }
-    measureSections();
-    window.addEventListener("resize", measureSections, { passive: true });
+
+    function getSectionTargetY(href) {
+      const availH = Math.max(320, layout.vh - layout.headerH);
+      let destY = 0;
+
+      if (href === "#download") {
+        destY = 0;
+      } else if (href === "#interface" && overviewGrid && stageFrame && layout.vw > 960) {
+        const alignedTop = layout.gridTop + Math.max(0, layout.gridH - layout.stageH);
+        const topPad = layout.stageH <= availH - 28 ? Math.max(19, (availH - layout.stageH) / 2) : 19;
+        destY = alignedTop - layout.headerH - topPad;
+      } else {
+        const m = sectionMetrics.get(href);
+        const el = m ? null : document.querySelector(href);
+        const elTop = m ? m.top : el ? el.getBoundingClientRect().top + (window.scrollY || 0) : 0;
+        const elH = m ? m.height : el ? el.offsetHeight : 0;
+        destY =
+          elH <= availH - 28
+            ? elTop - layout.headerH - (availH - elH) / 2
+            : elTop - layout.headerH - 24;
+      }
+
+      return Math.max(0, Math.min(layout.maxScroll, Math.round(destY)));
+    }
 
     const reduced = prefersReducedMotion();
+    const revealEls = Array.from(document.querySelectorAll("[data-reveal]"));
+    let revealObserver = null;
+
+    if (!reduced && "IntersectionObserver" in window) {
+      revealEls.forEach((el) => {
+        if (el.getBoundingClientRect().top < layout.vh * 0.96) {
+          el.classList.add("is-visible");
+        }
+      });
+
+      document.documentElement.classList.add("anim-ready");
+
+      revealObserver = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              entry.target.classList.add("is-visible");
+              revealObserver.unobserve(entry.target);
+            }
+          });
+        },
+        {
+          threshold: 0.01,
+          rootMargin: "0px 0px -20px 0px",
+        }
+      );
+
+      revealEls.forEach((el) => {
+        if (!el.classList.contains("is-visible")) revealObserver.observe(el);
+      });
+    }
+
+    let lastScrolled = null;
+    let lastCueHidden = null;
+    let lastActiveIdx = -2;
+    let lastParallaxKey = "";
+
+    function applyScrollEffects(y) {
+      if (topbar) {
+        const isScrolled = y > 18;
+        if (isScrolled !== lastScrolled) {
+          lastScrolled = isScrolled;
+          topbar.classList.toggle("is-scrolled", isScrolled);
+        }
+      }
+      if (scrollCue) {
+        const isHidden = y > 36;
+        if (isHidden !== lastCueHidden) {
+          lastCueHidden = isHidden;
+          scrollCue.classList.toggle("is-hidden", isHidden);
+        }
+      }
+
+      if (sections.length > 0) {
+        let activeIdx = -1;
+        if (y > 40) {
+          const probeY = y + Math.min(260, layout.vh * 0.35);
+          activeIdx = 0;
+          for (let i = 0; i < sections.length; i += 1) {
+            if (sections[i].top <= probeY) activeIdx = i;
+          }
+        }
+        if (activeIdx !== lastActiveIdx) {
+          lastActiveIdx = activeIdx;
+          sections.forEach((entry, i) => {
+            const active = i === activeIdx;
+            entry.link.classList.toggle("is-active", active);
+            if (active) entry.link.setAttribute("aria-current", "location");
+            else entry.link.removeAttribute("aria-current");
+          });
+        }
+      }
+
+      if (overviewGrid && stageFrame && overviewCopy && !reduced && layout.vw > 960) {
+        const availH = Math.max(320, layout.vh - layout.headerH);
+        const topPad = layout.stageH <= availH - 28 ? Math.max(19, (availH - layout.stageH) / 2) : 19;
+        const runway = Math.max(1, layout.gridH - layout.stageH);
+        const startY = layout.gridTop - layout.vh * 0.92;
+        const endY = layout.gridTop - (layout.headerH + topPad) + runway;
+
+        const p = Math.min(1, Math.max(0, (y - startY) / Math.max(1, endY - startY)));
+        const key = p <= 0 ? "0" : p >= 1 ? "1" : p.toFixed(4);
+        if (key === lastParallaxKey) return;
+        lastParallaxKey = key;
+
+        if (p >= 1) {
+          stageFrame.style.transform = "";
+          stageFrame.style.opacity = "1";
+          overviewCopy.style.transform = "";
+          overviewCopy.style.opacity = "1";
+        } else {
+          const eased = 1 - Math.pow(1 - p, 2);
+          const imgTy = (1 - eased) * 44;
+          const imgSc = 0.982 + 0.018 * eased;
+          const imgOp = 0.25 + 0.75 * Math.min(1, p * 1.6);
+          stageFrame.style.transform = `translate3d(0, ${imgTy.toFixed(1)}px, 0) scale(${imgSc.toFixed(4)})`;
+          stageFrame.style.opacity = imgOp.toFixed(3);
+
+          const copyTy = (1 - eased) * 116;
+          const copyOp = 0.2 + 0.8 * Math.min(1, p * 1.5);
+          overviewCopy.style.transform = `translate3d(0, ${copyTy.toFixed(1)}px, 0)`;
+          overviewCopy.style.opacity = copyOp.toFixed(3);
+        }
+      } else if (lastParallaxKey !== "reset") {
+        lastParallaxKey = "reset";
+        if (stageFrame) {
+          stageFrame.style.transform = "";
+          stageFrame.style.opacity = "";
+        }
+        if (overviewCopy) {
+          overviewCopy.style.transform = "";
+          overviewCopy.style.opacity = "";
+        }
+      }
+    }
+
+    let scrollRaf = 0;
+    let isProgrammatic = false;
+    let snapTimer = 0;
+    let pointerDown = false;
+    let lastSettledY = -1;
+    let resizeDebounce = 0;
+    const scrollKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+
+    function clearSoftSnap() {
+      if (snapTimer) {
+        clearTimeout(snapTimer);
+        snapTimer = 0;
+      }
+    }
+
+    function stopProgrammaticScroll() {
+      if (scrollRaf) {
+        cancelAnimationFrame(scrollRaf);
+        scrollRaf = 0;
+      }
+      isProgrammatic = false;
+      window.removeEventListener("wheel", stopProgrammaticScroll);
+      window.removeEventListener("touchstart", stopProgrammaticScroll);
+      window.removeEventListener("pointerdown", stopProgrammaticScroll);
+      window.removeEventListener("keydown", onKeyCancel);
+    }
+
+    function onKeyCancel(event) {
+      if (scrollKeys.has(event.key)) stopProgrammaticScroll();
+    }
+
+    function scrollToPosition(targetY, minMs, maxMs, onDone, easingMode) {
+      stopProgrammaticScroll();
+      clearSoftSnap();
+      const destY = Math.max(0, Math.min(layout.maxScroll, Math.round(targetY)));
+      const startY = window.scrollY || 0;
+      const delta = destY - startY;
+      const dist = Math.abs(delta);
+      if (dist < 2) {
+        if (onDone) onDone();
+        return;
+      }
+
+      if (reduced) {
+        window.scrollTo({ top: destY, left: 0, behavior: "instant" });
+        applyScrollEffects(destY);
+        if (onDone) onDone();
+        return;
+      }
+
+      const lo = minMs || 460;
+      const hi = maxMs || 860;
+      const duration = Math.min(hi, Math.max(lo, lo + dist * 0.16));
+      let startTime = 0;
+      isProgrammatic = true;
+
+      window.addEventListener("wheel", stopProgrammaticScroll, { passive: true, once: true });
+      window.addEventListener("touchstart", stopProgrammaticScroll, { passive: true, once: true });
+      window.addEventListener("pointerdown", stopProgrammaticScroll, { passive: true, once: true });
+      window.addEventListener("keydown", onKeyCancel);
+
+      function step(now) {
+        if (!startTime) startTime = now;
+        const t = Math.min(1, (now - startTime) / duration);
+        const eased =
+          easingMode === "softSine"
+            ? 0.5 - 0.5 * Math.cos(Math.PI * t)
+            : t < 0.5
+              ? 4 * t * t * t
+              : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        const curY = startY + delta * eased;
+        window.scrollTo({ top: curY, left: 0, behavior: "instant" });
+        applyScrollEffects(curY);
+        if (t < 1) {
+          scrollRaf = requestAnimationFrame(step);
+        } else {
+          lastSettledY = destY;
+          stopProgrammaticScroll();
+          if (onDone) onDone();
+        }
+      }
+
+      scrollRaf = requestAnimationFrame(step);
+    }
+
+    const toggleBtn = document.getElementById("guide-toggle-btn");
+    const toggleLabel = document.getElementById("guide-toggle-label");
+    const drawer = document.getElementById("guide-drawer");
+    const guideCard = drawer ? drawer.querySelector(".guide-shell") : null;
+
+    function getGuideTargetY() {
+      if (!drawer) return null;
+      const availH = Math.max(320, layout.vh - layout.headerH);
+      const cardTop = (guideCard || drawer).getBoundingClientRect().top + (window.scrollY || 0);
+      const cardH = guideCard ? guideCard.offsetHeight : 0;
+      const destY =
+        cardH > 0 && cardH <= availH - 28
+          ? cardTop - layout.headerH - (availH - cardH) / 2
+          : cardTop - layout.headerH - 18;
+      return Math.max(0, Math.min(layout.maxScroll, Math.round(destY)));
+    }
+
+    function scheduleSoftSnap() {
+      clearSoftSnap();
+      if (reduced || isProgrammatic || pointerDown || layout.vw <= 960) return;
+      if (document.body.classList.contains("lightbox-open")) return;
+
+      snapTimer = setTimeout(() => {
+        snapTimer = 0;
+        if (isProgrammatic || pointerDown || layout.vw <= 960) return;
+        measureLayout();
+        const curY = Math.round(window.scrollY || 0);
+        if (Math.abs(curY - lastSettledY) < 6) return;
+
+        // Leave footer / Good-to-know notes freely scrollable at the bottom.
+        const compatY = getSectionTargetY("#compatibility");
+        if (curY > compatY + 120) return;
+
+        const targets = snapIds.map((id) => getSectionTargetY(id));
+        if (drawer && drawer.dataset.open === "true") {
+          const guideY = getGuideTargetY();
+          if (guideY !== null) targets.push(guideY);
+        }
+
+        let bestY = null;
+        let bestDist = Infinity;
+        for (const ty of targets) {
+          const d = Math.abs(ty - curY);
+          if (d < bestDist) {
+            bestDist = d;
+            bestY = ty;
+          }
+        }
+
+        const captureRadius = Math.min(130, layout.vh * 0.16);
+        if (bestY !== null && bestDist > 14 && bestDist <= captureRadius) {
+          scrollToPosition(bestY, 540, 700, null, "softSine");
+        }
+      }, 280);
+    }
 
     allAnchorLinks.forEach((link) => {
       link.addEventListener("click", (event) => {
@@ -425,138 +687,102 @@
         if (!target) return;
 
         event.preventDefault();
-        const headerH = topbar ? topbar.offsetHeight : 64;
-        const availH = Math.max(320, window.innerHeight - headerH);
+        measureLayout();
 
-        let destY;
-        if (href === "#download") {
-          destY = 0;
-        } else if (href === "#interface" && overviewGrid && stageFrame && window.innerWidth > 960) {
-          const gridTop = overviewGrid.getBoundingClientRect().top + window.scrollY;
-          const stageH = stageFrame.offsetHeight;
-          const alignedTop = gridTop + Math.max(0, overviewGrid.offsetHeight - stageH);
-          if (stageH <= availH - 28) {
-            destY = alignedTop - headerH - (availH - stageH) / 2;
-          } else {
-            destY = alignedTop - headerH - 20;
-          }
-        } else {
-          const rect = target.getBoundingClientRect();
-          const elTop = rect.top + window.scrollY;
-          const elH = target.offsetHeight;
-          if (elH <= availH - 28) {
-            destY = elTop - headerH - (availH - elH) / 2;
-          } else {
-            destY = elTop - headerH - 24;
-          }
-        }
-
-        smoothScrollTo(destY, 820);
+        const destY = getSectionTargetY(href);
+        scrollToPosition(destY, 460, 860, () => {
+          target.focus({ preventScroll: true });
+        });
         if (history.replaceState) {
           history.replaceState(null, "", href === "#download" ? window.location.pathname : href);
         }
       });
     });
 
-    const revealEls = Array.from(document.querySelectorAll("[data-reveal]"));
-
-    if (!reduced && "IntersectionObserver" in window) {
-      const vh = window.innerHeight || 800;
-
-      revealEls.forEach((el) => {
-        const rect = el.getBoundingClientRect();
-        if (rect.top < vh * 0.96) {
-          el.classList.add("is-visible");
+    if (toggleBtn && drawer) {
+      drawer.inert = drawer.dataset.open !== "true";
+      let guideImgsDecoded = false;
+      drawer.addEventListener("transitionend", (event) => {
+        if (event.target === drawer && event.propertyName === "grid-template-rows") {
+          measureLayout();
+          applyScrollEffects(window.scrollY || 0);
         }
       });
+      toggleBtn.addEventListener("click", () => {
+        const nextOpen = drawer.dataset.open !== "true";
+        setDrawerOpen(drawer, toggleBtn, nextOpen);
+        if (toggleLabel) toggleLabel.textContent = nextOpen ? "Hide guide" : "How to use?";
 
-      document.documentElement.classList.add("anim-ready");
-
-      const revealObserver = new IntersectionObserver(
-        (entries) => {
-          entries.forEach((entry) => {
-            if (entry.isIntersecting) {
-              entry.target.classList.add("is-visible");
-            } else if (entry.boundingClientRect.top > window.innerHeight * 0.98) {
-              entry.target.classList.remove("is-visible");
-            }
-          });
-        },
-        {
-          threshold: 0.01,
-          rootMargin: "0px 0px -24px 0px",
+        if (nextOpen) {
+          if (!guideImgsDecoded) {
+            guideImgsDecoded = true;
+            drawer.querySelectorAll("img").forEach((img) => {
+              img.loading = "eager";
+              if (typeof img.decode === "function") img.decode().catch(() => {});
+            });
+          }
+          requestAnimationFrame(() => guideControl.sync());
+          setTimeout(() => {
+            measureLayout();
+            const targetTop = getGuideTargetY();
+            if (targetTop !== null) scrollToPosition(targetTop, 500, 680);
+          }, 90);
         }
-      );
-
-      revealEls.forEach((el) => revealObserver.observe(el));
+      });
     }
+
+    window.addEventListener("pointerdown", () => {
+      pointerDown = true;
+      clearSoftSnap();
+    }, { passive: true });
+    window.addEventListener("pointerup", () => {
+      pointerDown = false;
+    }, { passive: true });
+    window.addEventListener("pointercancel", () => {
+      pointerDown = false;
+    }, { passive: true });
 
     let ticking = false;
-    function onScrollFrame() {
-      ticking = false;
-      const y = window.scrollY || 0;
-
-      if (topbar) {
-        topbar.classList.toggle("is-scrolled", y > 18);
-      }
-
-      if (sections.length > 0) {
-        const probeY = y + Math.min(260, window.innerHeight * 0.35);
-        let current = sections[0];
-        for (const entry of sections) {
-          if (entry.top <= probeY) current = entry;
-        }
-        sections.forEach((entry) => {
-          entry.link.classList.toggle("is-active", entry === current && y > 40);
-        });
-      }
-
-      if (overviewGrid && stageWrap && stageFrame && overviewCopy && !reduced && window.innerWidth > 960) {
-        const gridRect = overviewGrid.getBoundingClientRect();
-        const vh = window.innerHeight || 800;
-        const lockTop = 84;
-        const stageH = stageFrame.offsetHeight;
-        const runway = Math.max(1, overviewGrid.offsetHeight - stageH);
-        const startY = gridRect.top + y - vh;
-        const lockY = gridRect.top + y - lockTop;
-        const endY = lockY + runway;
-
-        const imgProgress = Math.min(1, Math.max(0, (y - startY) / Math.max(1, lockY - startY)));
-        const imgEased = 1 - Math.pow(1 - imgProgress, 2);
-        if (imgProgress >= 1) {
-          stageFrame.style.transform = "";
-        } else {
-          const ty = (1 - imgEased) * 30;
-          const sc = 0.978 + 0.022 * imgEased;
-          stageFrame.style.transform = `translate3d(0, ${ty.toFixed(1)}px, 0) scale(${sc.toFixed(4)})`;
-        }
-
-        const copyProgress = Math.min(1, Math.max(0, (y - startY) / Math.max(1, endY - startY)));
-        const copyEased = 1 - Math.pow(1 - copyProgress, 1.85);
-        if (copyProgress >= 1) {
-          overviewCopy.style.transform = "";
-        } else {
-          const copyTy = (1 - copyEased) * 116;
-          overviewCopy.style.transform = `translate3d(0, ${copyTy.toFixed(1)}px, 0)`;
-        }
-      } else {
-        if (stageFrame) stageFrame.style.transform = "";
-        if (overviewCopy) overviewCopy.style.transform = "";
-      }
-    }
-
     window.addEventListener(
       "scroll",
       () => {
-        if (!ticking) {
-          ticking = true;
-          requestAnimationFrame(onScrollFrame);
-        }
+        if (isProgrammatic) return;
+        lastSettledY = -1;
+        scheduleSoftSnap();
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(() => {
+          ticking = false;
+          applyScrollEffects(window.scrollY || 0);
+        });
       },
       { passive: true }
     );
-    onScrollFrame();
-    return { measureSections };
+
+    if (mainEl && "ResizeObserver" in window) {
+      new ResizeObserver(() => {
+        if (isProgrammatic) return;
+        if (resizeDebounce) clearTimeout(resizeDebounce);
+        resizeDebounce = setTimeout(() => {
+          resizeDebounce = 0;
+          if (isProgrammatic) return;
+          measureLayout();
+          applyScrollEffects(window.scrollY || 0);
+        }, 120);
+      }).observe(mainEl);
+    }
+
+    window.addEventListener("resize", () => {
+      measureLayout();
+      applyScrollEffects(window.scrollY || 0);
+    }, { passive: true });
+    window.addEventListener("load", () => {
+      measureLayout();
+      applyScrollEffects(window.scrollY || 0);
+    }, { passive: true });
+
+    measureLayout();
+    applyScrollEffects(window.scrollY || 0);
   }
 
   function setupLightbox() {
@@ -564,6 +790,7 @@
     const lightboxImg = document.getElementById("lightbox-img");
     const lightboxCaption = document.getElementById("lightbox-caption");
     const closeBtn = document.getElementById("lightbox-close");
+    const bgRoots = [document.getElementById("topbar"), document.querySelector(".page-shell")].filter(Boolean);
     if (!lightbox || !lightboxImg) return;
 
     let lastFocus = null;
@@ -573,6 +800,11 @@
       lightboxImg.src = src;
       lightboxImg.alt = alt || "";
       if (lightboxCaption) lightboxCaption.textContent = alt || "";
+      bgRoots.forEach((el) => {
+        el.inert = true;
+      });
+      document.body.classList.add("lightbox-open");
+      lightbox.inert = false;
       lightbox.setAttribute("aria-hidden", "false");
       lightbox.classList.add("is-open");
       if (closeBtn) closeBtn.focus();
@@ -582,6 +814,11 @@
       if (!lightbox.classList.contains("is-open")) return;
       lightbox.classList.remove("is-open");
       lightbox.setAttribute("aria-hidden", "true");
+      lightbox.inert = true;
+      document.body.classList.remove("lightbox-open");
+      bgRoots.forEach((el) => {
+        el.inert = false;
+      });
       if (lastFocus && typeof lastFocus.focus === "function") lastFocus.focus();
     }
 
@@ -596,14 +833,23 @@
       if (event.target === lightbox) close();
     });
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") close();
+      if (!lightbox.classList.contains("is-open")) return;
+      if (event.key === "Escape") {
+        close();
+      } else if (event.key === "Tab" && closeBtn) {
+        event.preventDefault();
+        closeBtn.focus();
+      }
     });
   }
 
   async function hydrateLatestRelease() {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
     try {
       const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
         headers: { Accept: "application/vnd.github+json" },
+        signal: controller ? controller.signal : undefined,
       });
       if (!res.ok) return;
       const data = await res.json();
@@ -612,10 +858,10 @@
       const assets = Array.isArray(data.assets) ? data.assets : [];
       const findAsset = (pred) => assets.find((a) => a && typeof a.name === "string" && pred(a.name));
 
-      const macDmg = findAsset((n) => n.endsWith(".dmg") && !n.endsWith(".sha256"));
-      const macSha = findAsset((n) => n.endsWith(".dmg.sha256"));
-      const winZip = findAsset((n) => n.endsWith(".zip") && !n.endsWith(".sha256"));
-      const winSha = findAsset((n) => n.endsWith(".zip.sha256"));
+      const macDmg = findAsset((n) => n.toLowerCase().includes("arm64") && n.endsWith(".dmg") && !n.endsWith(".sha256"));
+      const macSha = findAsset((n) => n.toLowerCase().includes("arm64") && n.endsWith(".dmg.sha256"));
+      const winZip = findAsset((n) => n.toLowerCase().includes("windows") && n.endsWith(".zip") && !n.endsWith(".sha256"));
+      const winSha = findAsset((n) => n.toLowerCase().includes("windows") && n.endsWith(".zip.sha256"));
 
       state.release.tag = data.tag_name;
       if (typeof data.html_url === "string") state.release.htmlUrl = data.html_url;
@@ -638,7 +884,9 @@
       }
 
       applyDownloadFields();
-    } catch {}
+    } catch {} finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -647,15 +895,14 @@
       renderDownloadCard();
     });
 
-    const guideControl = setupSegmented("guide-segmented", (tab, opts) => {
-      renderGuideTab(tab, opts.animate);
+    const guideControl = setupSegmented("guide-segmented", (tab) => {
+      renderGuideTab(tab);
     });
 
     applyDownloadFields();
     osControl.select(state.os, false, false);
     guideControl.select("host", false, false);
-    const scrollCtrl = setupScrollChoreography();
-    setupGuideDrawer(guideControl, scrollCtrl.measureSections);
+    setupScrollChoreography(guideControl);
     setupAccordions();
     setupCopyButtons();
     setupCursorSpotlight();
