@@ -358,6 +358,7 @@
     const layout = {
       vh: window.innerHeight || 800,
       vw: window.innerWidth || 1200,
+      scale: 1,
       headerH: 65,
       gridTop: 0,
       gridH: 0,
@@ -370,12 +371,15 @@
 
     function measureLayout() {
       const y = window.scrollY || 0;
+      const rootFs = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      layout.scale = Math.max(0.75, rootFs / 16);
       layout.vh = window.innerHeight || 800;
       layout.vw = window.innerWidth || 1200;
-      layout.headerH = topbar ? topbar.offsetHeight : 65;
+      layout.headerH = topbar ? topbar.offsetHeight : Math.round(65 * layout.scale);
       layout.maxScroll = Math.max(0, document.documentElement.scrollHeight - layout.vh);
+      const stickyGap = Math.round(19 * layout.scale);
       document.documentElement.style.setProperty("--header-h", `${layout.headerH}px`);
-      document.documentElement.style.setProperty("--sticky-offset", `${layout.headerH + 19}px`);
+      document.documentElement.style.setProperty("--sticky-offset", `${layout.headerH + stickyGap}px`);
 
       sections.forEach((entry) => {
         entry.top = entry.el.getBoundingClientRect().top + y;
@@ -399,13 +403,16 @@
 
     function getSectionTargetY(href) {
       const availH = Math.max(320, layout.vh - layout.headerH);
+      const s = layout.scale;
+      const minPad = Math.round(19 * s);
+      const fitMargin = Math.round(28 * s);
       let destY = 0;
 
       if (href === "#download") {
         destY = 0;
       } else if (href === "#interface" && overviewGrid && stageFrame && layout.vw > 960) {
         const alignedTop = layout.gridTop + Math.max(0, layout.gridH - layout.stageH);
-        const topPad = layout.stageH <= availH - 28 ? Math.max(19, (availH - layout.stageH) / 2) : 19;
+        const topPad = layout.stageH <= availH - fitMargin ? Math.max(minPad, (availH - layout.stageH) / 2) : minPad;
         destY = alignedTop - layout.headerH - topPad;
       } else {
         const m = sectionMetrics.get(href);
@@ -413,9 +420,9 @@
         const elTop = m ? m.top : el ? el.getBoundingClientRect().top + (window.scrollY || 0) : 0;
         const elH = m ? m.height : el ? el.offsetHeight : 0;
         destY =
-          elH <= availH - 28
+          elH <= availH - fitMargin
             ? elTop - layout.headerH - (availH - elH) / 2
-            : elTop - layout.headerH - 24;
+            : elTop - layout.headerH - Math.round(24 * s);
       }
 
       return Math.max(0, Math.min(layout.maxScroll, Math.round(destY)));
@@ -478,7 +485,7 @@
       if (sections.length > 0) {
         let activeIdx = -1;
         if (y > 40) {
-          const probeY = y + Math.min(260, layout.vh * 0.35);
+          const probeY = y + Math.min(260 * layout.scale, layout.vh * 0.35);
           activeIdx = 0;
           for (let i = 0; i < sections.length; i += 1) {
             if (sections[i].top <= probeY) activeIdx = i;
@@ -497,7 +504,10 @@
 
       if (overviewGrid && stageFrame && overviewCopy && !reduced && layout.vw > 960) {
         const availH = Math.max(320, layout.vh - layout.headerH);
-        const topPad = layout.stageH <= availH - 28 ? Math.max(19, (availH - layout.stageH) / 2) : 19;
+        const s = layout.scale;
+        const minPad = Math.round(19 * s);
+        const fitMargin = Math.round(28 * s);
+        const topPad = layout.stageH <= availH - fitMargin ? Math.max(minPad, (availH - layout.stageH) / 2) : minPad;
         const runway = Math.max(1, layout.gridH - layout.stageH);
         const startY = layout.gridTop - layout.vh * 0.92;
         const endY = layout.gridTop - (layout.headerH + topPad) + runway;
@@ -514,13 +524,13 @@
           overviewCopy.style.opacity = "1";
         } else {
           const eased = 1 - Math.pow(1 - p, 2);
-          const imgTy = (1 - eased) * 44;
+          const imgTy = (1 - eased) * (44 * s);
           const imgSc = 0.982 + 0.018 * eased;
           const imgOp = 0.25 + 0.75 * Math.min(1, p * 1.6);
           stageFrame.style.transform = `translate3d(0, ${imgTy.toFixed(1)}px, 0) scale(${imgSc.toFixed(4)})`;
           stageFrame.style.opacity = imgOp.toFixed(3);
 
-          const copyTy = (1 - eased) * 116;
+          const copyTy = (1 - eased) * (116 * s);
           const copyOp = 0.2 + 0.8 * Math.min(1, p * 1.5);
           overviewCopy.style.transform = `translate3d(0, ${copyTy.toFixed(1)}px, 0)`;
           overviewCopy.style.opacity = copyOp.toFixed(3);
@@ -590,7 +600,7 @@
 
       const lo = minMs || 460;
       const hi = maxMs || 860;
-      const duration = Math.min(hi, Math.max(lo, lo + dist * 0.16));
+      const duration = Math.min(hi, Math.max(lo, lo + (dist / layout.scale) * 0.16));
       let startTime = 0;
       isProgrammatic = true;
 
@@ -631,12 +641,13 @@
     function getGuideTargetY() {
       if (!drawer) return null;
       const availH = Math.max(320, layout.vh - layout.headerH);
+      const s = layout.scale;
       const cardTop = (guideCard || drawer).getBoundingClientRect().top + (window.scrollY || 0);
       const cardH = guideCard ? guideCard.offsetHeight : 0;
       const destY =
-        cardH > 0 && cardH <= availH - 28
+        cardH > 0 && cardH <= availH - Math.round(28 * s)
           ? cardTop - layout.headerH - (availH - cardH) / 2
-          : cardTop - layout.headerH - 18;
+          : cardTop - layout.headerH - Math.round(18 * s);
       return Math.max(0, Math.min(layout.maxScroll, Math.round(destY)));
     }
 
@@ -654,7 +665,7 @@
 
         // Leave footer / Good-to-know notes freely scrollable at the bottom.
         const compatY = getSectionTargetY("#compatibility");
-        if (curY > compatY + 120) return;
+        if (curY > compatY + Math.round(120 * layout.scale)) return;
 
         const targets = snapIds.map((id) => getSectionTargetY(id));
         if (drawer && drawer.dataset.open === "true") {
@@ -672,8 +683,9 @@
           }
         }
 
-        const captureRadius = Math.min(130, layout.vh * 0.16);
-        if (bestY !== null && bestDist > 14 && bestDist <= captureRadius) {
+        const captureRadius = Math.min(Math.round(130 * layout.scale), layout.vh * 0.16);
+        const minDelta = Math.round(14 * layout.scale);
+        if (bestY !== null && bestDist > minDelta && bestDist <= captureRadius) {
           scrollToPosition(bestY, 540, 700, null, "softSine");
         }
       }, 280);
