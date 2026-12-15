@@ -31,8 +31,8 @@ use flmp_net::{
     NetMode, SessionClient, SessionHost, probe_tickets_online,
 };
 use flmp_protocol::{
-    AssetOffer, NoteBatch, NoteItem, OpJournal, PeerId, PeerInfo, PresenceState, Role, StateMirror,
-    is_fl_version_supported,
+    AssetOffer, LiveOp, NoteBatch, NoteItem, OpJournal, OpValue, PeerId, PeerInfo, PresenceState,
+    Role, StateMirror, TargetId, is_fl_version_supported,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -69,6 +69,15 @@ struct ReconnectTarget {
 pub struct PeerUiEntry {
     pub info: PeerInfo,
     pub presence: Option<PresenceState>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CheckpointHistoryEntry {
+    pub rev: u64,
+    pub author_name: String,
+    pub summary: String,
+    pub is_fork: bool,
+    pub diff_summary: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +154,11 @@ pub struct SessionView {
     pub active_project_path: Option<PathBuf>,
     pub active_session_id: Option<String>,
     pub awaiting_project_load: bool,
+    pub share_solo: bool,
+    pub channel_names: HashMap<u16, String>,
+    pub mixer_names: HashMap<u16, String>,
+    pub pattern_names: HashMap<u16, String>,
+    pub checkpoint_history: Vec<CheckpointHistoryEntry>,
     pub session_online: HashMap<String, SessionOnlineState>,
     pub probing_sessions: bool,
     pub update_state: UpdateState,
@@ -184,6 +198,11 @@ impl Default for SessionView {
             active_project_path: None,
             active_session_id: None,
             awaiting_project_load: false,
+            share_solo: false,
+            channel_names: HashMap::new(),
+            mixer_names: HashMap::new(),
+            pattern_names: HashMap::new(),
+            checkpoint_history: Vec::new(),
             session_online: HashMap::new(),
             probing_sessions: false,
             update_state: UpdateState::default(),
@@ -255,6 +274,7 @@ pub enum UiAction {
     },
     Disconnect,
     ArmLiveSyncOnCurrentProject,
+    SetShareSolo(bool),
     AcquireBaton,
     ReleaseBaton,
     UndoMyEdit,
@@ -1014,6 +1034,10 @@ async fn run_controller_loop(
                                     v.quarantined_checkpoints.clear();
                                     v.pending_notes.clear();
                                     v.assets.clear();
+                                    v.channel_names.clear();
+                                    v.mixer_names.clear();
+                                    v.pattern_names.clear();
+                                    v.checkpoint_history.clear();
                                     v.prefs.set_project(project_path.clone());
                                     v.prefs.upsert_session(CachedSession {
                                         id: session_id,
@@ -1231,6 +1255,10 @@ async fn run_controller_loop(
                             v.quarantined_checkpoints.clear();
                             v.pending_notes.clear();
                             v.assets.clear();
+                            v.channel_names.clear();
+                            v.mixer_names.clear();
+                            v.pattern_names.clear();
+                            v.checkpoint_history.clear();
                             v.status_banner = None;
                             v.error_banner = None;
                             v.push_log("Left session.");
@@ -1251,6 +1279,16 @@ async fn run_controller_loop(
                             }
                             repaint();
                         }
+                    }
+                    UiAction::SetShareSolo(enabled) => {
+                        let mut v = view.lock().unwrap();
+                        v.share_solo = enabled;
+                        v.push_log(if enabled {
+                            "Shared Solo enabled — soloing tracks now syncs with peers."
+                        } else {
+                            "Local Solo mode — soloing tracks stays private on your machine."
+                        });
+                        repaint();
                     }
                     UiAction::AcquireBaton => match &active_net {
                         ActiveNet::Host(h) => {
@@ -1355,6 +1393,16 @@ async fn run_controller_loop(
                                 v.error_banner = None;
                                 v.status_banner =
                                     Some(format!("Shared \"{fname}\" with everyone."));
+                                v.checkpoint_history.push(CheckpointHistoryEntry {
+                                    rev: delta.checkpoint_rev,
+                                    author_name: "You".into(),
+                                    summary: delta.summary.clone(),
+                                    is_fork: false,
+                                    diff_summary: None,
+                                });
+                                if v.checkpoint_history.len() > 16 {
+                                    v.checkpoint_history.remove(0);
+                                }
                                 v.push_log(format!("Shared project update: {}", delta.summary));
                             }
                             Err(err) => {
@@ -1732,6 +1780,12 @@ async fn run_controller_loop(
                         if !fl_version_supported || !live_sync_armed {
                             continue;
                         }
+                        let share_solo = {
+                            let mut v = view.lock().unwrap();
+                            record_names_from_ops(&mut v, &ops);
+                            v.share_solo
+                        };
+                        let ops = filter_solo_ops(ops, share_solo);
                         match &active_net {
                             ActiveNet::Host(h) => {
                                 if !host_seeded {
@@ -1910,18 +1964,35 @@ async fn run_controller_loop(
                         repaint();
                     }
                     HostEvent::ApplyToLocalFl(ops) => {
-                        if let Some(b) = &bridge { b.apply_ops(ops); }
+                        let share_solo = {
+                            let mut v = view.lock().unwrap();
+                            record_names_from_ops(&mut v, &ops);
+                            v.share_solo
+                        };
+                        let filtered = filter_solo_ops(ops, share_solo);
+                        if !filtered.is_empty() && let Some(b) = &bridge {
+                            b.apply_ops(filtered);
+                        }
                     }
                     HostEvent::RemotePreview { op, .. } => {
                         if let Some(b) = &bridge { b.apply_ops(vec![op]); }
                     }
                     HostEvent::RemotePresence(pres) => {
+                        let peer_bgr = {
+                            let mut v = view.lock().unwrap();
+                            let bgr = v
+                                .peers
+                                .iter()
+                                .find(|p| p.info.id == pres.peer)
+                                .map(|p| rgb_to_fl_bgr(p.info.color))
+                                .unwrap_or(0x00FFAA55);
+                            if let Some(entry) = v.peers.iter_mut().find(|p| p.info.id == pres.peer) {
+                                entry.presence = Some(pres.clone());
+                            }
+                            bgr
+                        };
                         if let Some(b) = &bridge {
-                            b.highlight_peer(0x00FFAA55, pres.selected_channel as i16, pres.selected_mixer as i16, 1500);
-                        }
-                        let mut v = view.lock().unwrap();
-                        if let Some(entry) = v.peers.iter_mut().find(|p| p.info.id == pres.peer) {
-                            entry.presence = Some(pres);
+                            b.highlight_peer(peer_bgr, pres.selected_channel as i16, pres.selected_mixer as i16, 1500);
                         }
                         repaint();
                     }
@@ -2013,8 +2084,16 @@ async fn run_controller_loop(
                         repaint();
                     }
                     ClientEvent::ApplyToLocalFl(ops) => {
+                        let share_solo = {
+                            let mut v = view.lock().unwrap();
+                            record_names_from_ops(&mut v, &ops);
+                            v.share_solo
+                        };
                         if live_sync_armed && fl_version_supported && let Some(b) = &bridge {
-                            b.apply_ops(ops);
+                            let filtered = filter_solo_ops(ops, share_solo);
+                            if !filtered.is_empty() {
+                                b.apply_ops(filtered);
+                            }
                         }
                     }
                     ClientEvent::RemotePreview { op, .. } => {
@@ -2023,12 +2102,21 @@ async fn run_controller_loop(
                         }
                     }
                     ClientEvent::RemotePresence(pres) => {
+                        let peer_bgr = {
+                            let mut v = view.lock().unwrap();
+                            let bgr = v
+                                .peers
+                                .iter()
+                                .find(|p| p.info.id == pres.peer)
+                                .map(|p| rgb_to_fl_bgr(p.info.color))
+                                .unwrap_or(0x0055AAFF);
+                            if let Some(entry) = v.peers.iter_mut().find(|p| p.info.id == pres.peer) {
+                                entry.presence = Some(pres.clone());
+                            }
+                            bgr
+                        };
                         if let Some(b) = &bridge {
-                            b.highlight_peer(0x0055AAFF, pres.selected_channel as i16, pres.selected_mixer as i16, 1500);
-                        }
-                        let mut v = view.lock().unwrap();
-                        if let Some(entry) = v.peers.iter_mut().find(|p| p.info.id == pres.peer) {
-                            entry.presence = Some(pres);
+                            b.highlight_peer(peer_bgr, pres.selected_channel as i16, pres.selected_mixer as i16, 1500);
                         }
                         repaint();
                     }
@@ -2351,6 +2439,7 @@ async fn run_controller_loop(
                             v.active_project_path = prev_proj.clone();
                             v.active_session_id = Some(session_id.clone());
                             v.awaiting_project_load = !(known || bridge_is_mock);
+                            record_names_from_ops(&mut v, &init_ops);
                             v.session_online
                                 .insert(session_id.clone(), SessionOnlineState::Online);
                             v.prefs.upsert_session(CachedSession {
@@ -2885,6 +2974,16 @@ fn handle_incoming_checkpoint(
                 if is_fork { ", FORK" } else { "" },
                 preflight.missing_plugins.len()
             ));
+            v.checkpoint_history.push(CheckpointHistoryEntry {
+                rev: q.checkpoint_rev,
+                author_name: author_name.clone(),
+                summary: q.summary.clone(),
+                is_fork,
+                diff_summary: diff_summary.clone(),
+            });
+            if v.checkpoint_history.len() > 16 {
+                v.checkpoint_history.remove(0);
+            }
             v.quarantined_checkpoints.push(PendingCheckpointUi {
                 author_id: author,
                 author_name,
@@ -3073,6 +3172,47 @@ fn valid_flp_blake3(path: &Path) -> Option<[u8; 32]> {
         return None;
     }
     Some(*blake3::hash(&bytes).as_bytes())
+}
+
+fn rgb_to_fl_bgr(rgb: [u8; 3]) -> u32 {
+    ((rgb[2] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[0] as u32)
+}
+
+fn filter_solo_ops(ops: Vec<LiveOp>, share_solo: bool) -> Vec<LiveOp> {
+    if share_solo {
+        return ops;
+    }
+    ops.into_iter()
+        .filter(|op| {
+            !matches!(
+                op.target,
+                TargetId::MixerSolo { .. } | TargetId::ChannelSolo { .. }
+            )
+        })
+        .collect()
+}
+
+fn record_names_from_ops(view: &mut SessionView, ops: &[LiveOp]) {
+    for op in ops {
+        if let OpValue::Text(name) = &op.value {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match op.target {
+                TargetId::ChannelName { channel } => {
+                    view.channel_names.insert(channel, trimmed.to_string());
+                }
+                TargetId::MixerName { track } => {
+                    view.mixer_names.insert(track, trimmed.to_string());
+                }
+                TargetId::PatternName { pattern } => {
+                    view.pattern_names.insert(pattern, trimmed.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 fn normalize_notes_for_diff(notes: &[NoteItem]) -> Vec<NoteItem> {

@@ -193,6 +193,24 @@ pub enum TargetId {
         src: u16,
         dst: u16,
     },
+    MixerEqGain {
+        track: u16,
+        band: u16,
+    },
+    MixerEqFreq {
+        track: u16,
+        band: u16,
+    },
+    MixerEqBw {
+        track: u16,
+        band: u16,
+    },
+    MixerArm {
+        track: u16,
+    },
+    MixerSlotsEnabled {
+        track: u16,
+    },
 
     // Channel rack parameters (global unfiltered channel index)
     ChannelVolume {
@@ -256,6 +274,9 @@ impl TargetId {
                 | TargetId::MixerPan { .. }
                 | TargetId::MixerStereoSep { .. }
                 | TargetId::MixerRouteLevel { .. }
+                | TargetId::MixerEqGain { .. }
+                | TargetId::MixerEqFreq { .. }
+                | TargetId::MixerEqBw { .. }
                 | TargetId::ChannelVolume { .. }
                 | TargetId::ChannelPan { .. }
                 | TargetId::ChannelPitch { .. }
@@ -277,7 +298,12 @@ impl TargetId {
             | TargetId::MixerPolarity { track }
             | TargetId::MixerSwapLR { track }
             | TargetId::MixerName { track }
-            | TargetId::MixerColor { track } => track <= 512,
+            | TargetId::MixerColor { track }
+            | TargetId::MixerArm { track }
+            | TargetId::MixerSlotsEnabled { track } => track <= 512,
+            TargetId::MixerEqGain { track, band }
+            | TargetId::MixerEqFreq { track, band }
+            | TargetId::MixerEqBw { track, band } => track <= 512 && band <= 2,
             TargetId::MixerRoute { src, dst } | TargetId::MixerRouteLevel { src, dst } => {
                 src <= 512 && dst <= 512
             }
@@ -321,6 +347,11 @@ impl TargetId {
             TargetId::MixerColor { track } => (18, track, 0, 0),
             TargetId::MixerRoute { src, dst } => (19, src, dst, 0),
             TargetId::MixerRouteLevel { src, dst } => (20, src, dst, 0),
+            TargetId::MixerEqGain { track, band } => (21, track, band, 0),
+            TargetId::MixerEqFreq { track, band } => (22, track, band, 0),
+            TargetId::MixerEqBw { track, band } => (23, track, band, 0),
+            TargetId::MixerArm { track } => (24, track, 0, 0),
+            TargetId::MixerSlotsEnabled { track } => (25, track, 0, 0),
             TargetId::ChannelVolume { channel } => (30, channel, 0, 0),
             TargetId::ChannelPan { channel } => (31, channel, 0, 0),
             TargetId::ChannelPitch { channel } => (32, channel, 0, 0),
@@ -357,6 +388,11 @@ impl TargetId {
             18 => TargetId::MixerColor { track: a },
             19 => TargetId::MixerRoute { src: a, dst: b },
             20 => TargetId::MixerRouteLevel { src: a, dst: b },
+            21 => TargetId::MixerEqGain { track: a, band: b },
+            22 => TargetId::MixerEqFreq { track: a, band: b },
+            23 => TargetId::MixerEqBw { track: a, band: b },
+            24 => TargetId::MixerArm { track: a },
+            25 => TargetId::MixerSlotsEnabled { track: a },
             30 => TargetId::ChannelVolume { channel: a },
             31 => TargetId::ChannelPan { channel: a },
             32 => TargetId::ChannelPitch { channel: a },

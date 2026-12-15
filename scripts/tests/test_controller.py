@@ -19,6 +19,11 @@ def install_fl_mocks():
         "mixer_solo": {0: False, 1: False, 2: False, 3: False},
         "mixer_polarity": {0: False, 1: False, 2: False, 3: False},
         "mixer_swap_lr": {0: False, 1: False, 2: False, 3: False},
+        "mixer_arm": {0: False, 1: False, 2: False, 3: False},
+        "mixer_slots": {0: True, 1: True, 2: True, 3: True},
+        "mixer_eq_gain": {},
+        "mixer_eq_freq": {},
+        "mixer_eq_bw": {},
         "mixer_name": {0: "Master", 1: "Insert 1", 2: "Insert 2", 3: "Insert 3"},
         "mixer_color": {0: 0, 1: 0, 2: 0, 3: 0},
         "chan_vol": {0: 0.78, 1: 0.78},
@@ -126,6 +131,16 @@ def install_fl_mocks():
             state["mixer_swap_lr"][t] = bool(value)
 
     mixer.swapTrackChannels = swapTrackChannels
+    mixer.isTrackArmed = lambda t: state["mixer_arm"][t]
+    mixer.armTrack = lambda t: state["mixer_arm"].__setitem__(t, not state["mixer_arm"][t])
+    mixer.isTrackSlotsEnabled = lambda t: state["mixer_slots"][t]
+    mixer.enableTrackSlots = lambda t, v=1: state["mixer_slots"].__setitem__(t, bool(v))
+    mixer.getEqGain = lambda t, b: state["mixer_eq_gain"].get((t, b), 0.0)
+    mixer.setEqGain = lambda t, b, v, pm=0: state["mixer_eq_gain"].__setitem__((t, b), v)
+    mixer.getEqFrequency = lambda t, b: state["mixer_eq_freq"].get((t, b), 0.5)
+    mixer.setEqFrequency = lambda t, b, v, pm=0: state["mixer_eq_freq"].__setitem__((t, b), v)
+    mixer.getEqBandwidth = lambda t, b: state["mixer_eq_bw"].get((t, b), 0.5)
+    mixer.setEqBandwidth = lambda t, b, v, pm=0: state["mixer_eq_bw"].__setitem__((t, b), v)
     mixer.getActiveEffectIndex = lambda: state["active_effect"]
     mixer.getTrackName = lambda t: state["mixer_name"][t]
     mixer.setTrackName = lambda t, s: state["mixer_name"].__setitem__(t, s)
@@ -520,6 +535,26 @@ class ControllerTests(unittest.TestCase):
         p1 = bytes((1,)) + ctrl.encode_op((ctrl.TAG_MIXER_VOL, 1, 0, 0), 0.33, True)
         ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, p1, 11, 0, ctrl.FLAG_NEEDS_ACK)))
         self.assertAlmostEqual(state["mixer_vol"][1], 0.33, places=5)
+
+    def test_mixer_eq_arm_and_fx_slots_roundtrip(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+
+        p = (
+            bytes((5,))
+            + ctrl.encode_op((ctrl.TAG_MIXER_EQ_GAIN, 1, 0, 0), 0.35, True)
+            + ctrl.encode_op((ctrl.TAG_MIXER_EQ_FREQ, 1, 1, 0), 0.62, True)
+            + ctrl.encode_op((ctrl.TAG_MIXER_EQ_BW, 1, 2, 0), 0.44, True)
+            + ctrl.encode_op((ctrl.TAG_MIXER_ARM, 1, 0, 0), True, True)
+            + ctrl.encode_op((ctrl.TAG_MIXER_SLOTS_ENABLED, 1, 0, 0), False, True)
+        )
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, p, 2, 1, ctrl.FLAG_NEEDS_ACK)))
+        self.assertAlmostEqual(state["mixer_eq_gain"][(1, 0)], 0.35, places=5)
+        self.assertAlmostEqual(state["mixer_eq_freq"][(1, 1)], 0.62, places=5)
+        self.assertAlmostEqual(state["mixer_eq_bw"][(1, 2)], 0.44, places=5)
+        self.assertTrue(state["mixer_arm"][1])
+        self.assertFalse(state["mixer_slots"][1])
 
 
 if __name__ == "__main__":

@@ -60,6 +60,11 @@ TAG_MIXER_NAME = 17
 TAG_MIXER_COLOR = 18
 TAG_MIXER_ROUTE = 19
 TAG_MIXER_ROUTE_LEVEL = 20
+TAG_MIXER_EQ_GAIN = 21
+TAG_MIXER_EQ_FREQ = 22
+TAG_MIXER_EQ_BW = 23
+TAG_MIXER_ARM = 24
+TAG_MIXER_SLOTS_ENABLED = 25
 
 TAG_CHAN_VOL = 30
 TAG_CHAN_PAN = 31
@@ -84,6 +89,9 @@ CONTINUOUS_TAGS = frozenset((
     TAG_MIXER_PAN,
     TAG_MIXER_STEREO_SEP,
     TAG_MIXER_ROUTE_LEVEL,
+    TAG_MIXER_EQ_GAIN,
+    TAG_MIXER_EQ_FREQ,
+    TAG_MIXER_EQ_BW,
     TAG_CHAN_VOL,
     TAG_CHAN_PAN,
     TAG_CHAN_PITCH,
@@ -584,6 +592,32 @@ def _scan_mixer_track(track):
         if isinstance(name, str):
             _observe_local((TAG_MIXER_NAME, track, 0, 0), name)
         _observe_local((TAG_MIXER_COLOR, track, 0, 0), int(mixer.getTrackColor(track)))
+        if hasattr(mixer, "isTrackArmed"):
+            _observe_local((TAG_MIXER_ARM, track, 0, 0), bool(mixer.isTrackArmed(track)))
+        if hasattr(mixer, "isTrackSlotsEnabled"):
+            _observe_local((TAG_MIXER_SLOTS_ENABLED, track, 0, 0), bool(mixer.isTrackSlotsEnabled(track)))
+        if hasattr(mixer, "getEqGain"):
+            for band in range(3):
+                _observe_local((TAG_MIXER_EQ_GAIN, track, band, 0), float(mixer.getEqGain(track, band)))
+        if hasattr(mixer, "getEqFrequency"):
+            for band in range(3):
+                _observe_local((TAG_MIXER_EQ_FREQ, track, band, 0), float(mixer.getEqFrequency(track, band)))
+        if hasattr(mixer, "getEqBandwidth"):
+            for band in range(3):
+                _observe_local((TAG_MIXER_EQ_BW, track, band, 0), float(mixer.getEqBandwidth(track, band)))
+    except Exception:
+        pass
+
+
+def _scan_active_pattern_meta():
+    try:
+        pat = int(patterns.patternNumber())
+        if hasattr(patterns, "getPatternName"):
+            name = patterns.getPatternName(pat)
+            if isinstance(name, str):
+                _observe_local((TAG_PATTERN_NAME, pat, 0, 0), name)
+        if hasattr(patterns, "getPatternColor"):
+            _observe_local((TAG_PATTERN_COLOR, pat, 0, 0), int(patterns.getPatternColor(pat)))
     except Exception:
         pass
 
@@ -716,6 +750,7 @@ def _build_full_sync_snapshot():
     ch_count = _channel_count()
     for ch in range(ch_count):
         _scan_channel(ch)
+    _scan_active_pattern_meta()
     _scan_steps_active_pattern()
     # Emit every cached value as a settled op so HostEngine seeds cleanly.
     return [(k, v, True) for k, v in _cache.items()]
@@ -768,6 +803,17 @@ def _apply_remote_op(key, val):
                 mixer.afterRoutingChanged()
         elif tag == TAG_MIXER_ROUTE_LEVEL and hasattr(mixer, "setRouteToLevel"):
             mixer.setRouteToLevel(a, b, float(val))
+        elif tag == TAG_MIXER_EQ_GAIN and hasattr(mixer, "setEqGain"):
+            mixer.setEqGain(a, b, float(val), midi.PIM_None)
+        elif tag == TAG_MIXER_EQ_FREQ and hasattr(mixer, "setEqFrequency"):
+            mixer.setEqFrequency(a, b, float(val), midi.PIM_None)
+        elif tag == TAG_MIXER_EQ_BW and hasattr(mixer, "setEqBandwidth"):
+            mixer.setEqBandwidth(a, b, float(val), midi.PIM_None)
+        elif tag == TAG_MIXER_ARM and hasattr(mixer, "armTrack"):
+            if bool(mixer.isTrackArmed(a)) != bool(val):
+                mixer.armTrack(a)
+        elif tag == TAG_MIXER_SLOTS_ENABLED and hasattr(mixer, "enableTrackSlots"):
+            mixer.enableTrackSlots(a, 1 if val else 0)
         elif tag == TAG_CHAN_VOL:
             channels.setChannelVolume(a, float(val), midi.PIM_None, True)
         elif tag == TAG_CHAN_PAN:
@@ -1137,7 +1183,7 @@ def OnIdle():
             _scan_mixer_track(t)
         _dirty_mixer.clear()
     elif _full_mixer_sweep_needed:
-        total = min(_mixer_track_count(), 32)
+        total = _mixer_track_count()
         end = min(_mixer_sweep_cursor + 16, total)
         for t in range(_mixer_sweep_cursor, end):
             _scan_mixer_track(t)
@@ -1153,6 +1199,7 @@ def OnIdle():
         _dirty_channels.clear()
 
     if _dirty_steps:
+        _scan_active_pattern_meta()
         _scan_steps_active_pattern(
             silent=(_is_piano_roll_focused() or now < _note_sync_suppress_until)
         )

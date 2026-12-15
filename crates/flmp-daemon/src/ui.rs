@@ -1862,6 +1862,19 @@ impl FlmpApp {
                             }
                         }
                     }
+                    let solo_label = if snap.share_solo {
+                        "Solo: Shared"
+                    } else {
+                        "Solo: Local"
+                    };
+                    if ghost_compact_button(ui, solo_label)
+                        .on_hover_text(
+                            "Local by default so soloing a track to audition stays private; click to toggle shared solo",
+                        )
+                        .clicked()
+                    {
+                        self.controller.send(UiAction::SetShareSolo(!snap.share_solo));
+                    }
                 });
             }
             ui.add_space(8.0);
@@ -1878,18 +1891,36 @@ impl FlmpApp {
                 inset_row(ui, |ui| {
                     let narrow = ui.available_width() < 305.0;
                     let loc = match &p.presence {
-                        Some(pr) if narrow => format!(
-                            "Pat {} • Ch {} • M{}",
-                            pr.active_pattern,
-                            pr.selected_channel + 1,
-                            pr.selected_mixer
-                        ),
-                        Some(pr) => format!(
-                            "Pattern {} • Ch {} • Mixer {}",
-                            pr.active_pattern,
-                            pr.selected_channel + 1,
-                            pr.selected_mixer
-                        ),
+                        Some(pr) => {
+                            let pat_label = snap
+                                .pattern_names
+                                .get(&pr.active_pattern)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    if narrow {
+                                        format!("Pat {}", pr.active_pattern)
+                                    } else {
+                                        format!("Pattern {}", pr.active_pattern)
+                                    }
+                                });
+                            let ch_label = snap
+                                .channel_names
+                                .get(&pr.selected_channel)
+                                .cloned()
+                                .unwrap_or_else(|| format!("Ch {}", pr.selected_channel + 1));
+                            let mx_label = snap
+                                .mixer_names
+                                .get(&pr.selected_mixer)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    if narrow {
+                                        format!("M{}", pr.selected_mixer)
+                                    } else {
+                                        format!("Mixer {}", pr.selected_mixer)
+                                    }
+                                });
+                            format!("{pat_label} • {ch_label} • {mx_label}")
+                        }
                         None => "Connected".into(),
                     };
                     let loc_w = measure_text_width(ui, &loc, 11.5, false) + 6.0;
@@ -1943,6 +1974,41 @@ impl FlmpApp {
                 });
             }
         });
+
+        // 4b. Session Project History (compact audit trail of shared checkpoints + semantic diffs)
+        if !snap.checkpoint_history.is_empty() {
+            ui.add_space(12.0);
+            glass_card(ui, |ui| {
+                section_heading(
+                    ui,
+                    &format!("Project History ({})", snap.checkpoint_history.len()),
+                    None,
+                );
+                ui.add_space(6.0);
+                for entry in snap.checkpoint_history.iter().rev().take(5) {
+                    inset_row(ui, |ui| {
+                        let fork_tag = if entry.is_fork { " [Fork]" } else { "" };
+                        let head = format!(
+                            "r{} • {} — {}{}",
+                            entry.rev, entry.author_name, entry.summary, fork_tag
+                        );
+                        truncated_label(
+                            ui,
+                            RichText::new(head)
+                                .size(11.5)
+                                .color(if entry.is_fork { DOT_AMBER } else { TEXT_PRIMARY }),
+                        );
+                        if let Some(diff) = &entry.diff_summary {
+                            truncated_label(
+                                ui,
+                                RichText::new(diff).size(11.0).color(TEXT_MUTED),
+                            );
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+        }
 
         // 5. Producer Actions (Notes, Undo, 1-click Share Saved .flp, Audio Stems)
         if snap.can_edit() {
