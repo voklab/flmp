@@ -47,8 +47,11 @@ chmod +x "$APP_DIR/Contents/MacOS/flmp"
 
 # Stamp CFBundleShortVersionString and CFBundleVersion directly from Cargo.toml workspace version
 PKG_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-PKG_VERSION="${PKG_VERSION:-0.2.0}"
-sed "s/<string>0\.2\.0<\/string>/<string>${PKG_VERSION}<\/string>/g" \
+if [[ -z "${PKG_VERSION}" ]]; then
+    echo "Error: Could not read workspace version from Cargo.toml" >&2
+    exit 1
+fi
+sed "s/__FLMP_VERSION__/${PKG_VERSION}/g" \
     packaging/macos/Info.plist > "$APP_DIR/Contents/Info.plist"
 
 if [[ -f packaging/macos/FLMP.icns ]]; then

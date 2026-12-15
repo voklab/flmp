@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are provided for the latest release on `main` (currently `0.3.x`).
+Security fixes are provided for the latest release on `main` (see [GitHub Releases](https://github.com/voklab/flmp/releases/latest)).
 
 ## Reporting a Vulnerability
 

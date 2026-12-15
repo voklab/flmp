@@ -1,8 +1,8 @@
 cask "flmp" do
-  version "0.2.0"
-  sha256 :no_check # Verify against FLMP-macos-arm64.dmg.sha256 on GitHub Releases
+  version :latest
+  sha256 :no_check # Prefer the SHA-256-pinned flmp.rb attached to each GitHub Release
 
-  url "https://github.com/voklab/flmp/releases/download/v#{version}/FLMP-macos-arm64.dmg"
+  url "https://github.com/voklab/flmp/releases/latest/download/FLMP-macos-arm64.dmg"
   name "FLMP (FlowLink MultiPlayer)"
   desc "Real-time peer-to-peer multiplayer collaboration for FL Studio"
   homepage "https://flmp.app"

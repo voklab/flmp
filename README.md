@@ -6,6 +6,12 @@
   <p>Make beats together inside your own local FL Studio at the same time. <strong>Completely free, with no subscriptions or paywalls</strong>, no screen sharing, no accounts, and no cloud storage.</p>
 
   <p>
+    <a href="https://github.com/voklab/flmp/releases/latest">
+      <img src="https://img.shields.io/github/v/release/voklab/flmp?label=Latest%20Release&color=10b981&style=flat-square" alt="Latest Release" />
+    </a>
+  </p>
+
+  <p>
     <a href="https://flmp.app"><strong>flmp.app</strong></a>
     &nbsp;&middot;&nbsp;
     <a href="https://github.com/voklab/flmp/releases/latest"><strong>Download Latest Release</strong></a>
@@ -26,7 +32,7 @@
 
 <br />
 
-> **Early Release (`v0.2.0`):** Early preview; expect occasional bugs or plugin quirks. Bug reports and contributions are welcome. Requires **FL Studio 2026.2+** on **macOS 14+ (Apple Silicon)** or **Windows 11 (25H2+)**.
+> **Early Preview:** Expect occasional bugs or plugin quirks while we iterate rapidly — bug reports and contributions are welcome. Built-in 1-click updates keep you on the latest release automatically. Requires **FL Studio 2026.2+** on **macOS 14+ (Apple Silicon)** or **Windows 11 (25H2+)**.
 
 ---
 
@@ -79,10 +85,10 @@ scoop install https://github.com/voklab/flmp/releases/latest/download/flmp.json
 
 | Action in FL Studio | Tier | How It Syncs |
 | :--- | :--- | :--- |
-| **Mixer, Faders, Panning, Tempo & Steps** | `LIVE` | Syncs automatically in real time *(each producer keeps independent Play/Pause)*. |
+| **Mixer, Faders, FX Mix/Bypass, Tempo & Steps** | `LIVE` | Syncs automatically in real time *(each producer keeps independent Play/Pause)*. |
 | **Piano Roll Melodies & Chords** | `AUTO` | Syncs automatically right after edits *(or click **Send Pattern Notes**)*. |
-| **New Plugins & Playlist Clips** | `ON SAVE` | Press **`Cmd+S`** (Mac) / **`Ctrl+S`** (Win). FLMP sends the `.flp` for 1-click **Update & Open in FL** *(old copy backed up to `FLMP_Backups/`)*. |
-| **Custom Samples & Audio Bounces** | `P2P FILE` | Click **Share Audio / Sample...** to send `.wav` / `.flac` / `.ogg` / `.mp3` files straight into everyone's `FLMP_Samples` folder. |
+| **New Plugins, Mixer FX, Samples & Playlist Clips** | `1-CLICK DROP` | Click **Sync New Sounds** (or press **`Cmd+S`** / **`Ctrl+S`**). FLMP auto-bundles new local `.wav` samples and sends the `.flp` for 1-click **Load Update in FL** *(old copy backed up to `FLMP_Backups/`)*. |
+| **Custom Samples & Audio Bounces** | `P2P FILE` | Auto-bundled with project saves, or click **Share Audio / Sample...** to send `.wav` / `.flac` / `.ogg` / `.mp3` files straight into everyone's `FLMP_Samples` folder. |
 
 ---
 
