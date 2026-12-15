@@ -2,7 +2,7 @@
   "use strict";
 
   const REPO = "voklab/flmp";
-  const FALLBACK_TAG = "v0.1.0";
+  const FALLBACK_TAG = "v0.2.0";
   const RELEASES_BASE = `https://github.com/${REPO}/releases`;
   const LATEST_DOWNLOAD_BASE = `${RELEASES_BASE}/latest/download`;
 

@@ -26,7 +26,7 @@
 
 <br />
 
-> **Early Release (`v0.1.0`):** Early preview; expect occasional bugs or plugin quirks. Bug reports and contributions are welcome. Requires **FL Studio 2026.2+** on **macOS 14+ (Apple Silicon)** or **Windows 11 (25H2+)**.
+> **Early Release (`v0.2.0`):** Early preview; expect occasional bugs or plugin quirks. Bug reports and contributions are welcome. Requires **FL Studio 2026.2+** on **macOS 14+ (Apple Silicon)** or **Windows 11 (25H2+)**.
 
 ---
 

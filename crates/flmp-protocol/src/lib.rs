@@ -6,7 +6,7 @@ pub mod state;
 pub mod sysex;
 pub mod types;
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const ALPN: &[u8] = b"flmp/1";
 
 pub use journal::{JournalError, OpJournal};
