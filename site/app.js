@@ -161,15 +161,58 @@
     });
   }
 
-  function setupGuideDrawer(guideControl) {
+  let activeScrollRaf = 0;
+  function cancelSmoothScroll() {
+    if (activeScrollRaf) {
+      cancelAnimationFrame(activeScrollRaf);
+      activeScrollRaf = 0;
+    }
+  }
+
+  function smoothScrollTo(targetY, durationMs) {
+    cancelSmoothScroll();
+    const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    const destY = Math.min(maxY, Math.max(0, Math.round(targetY)));
+
+    if (prefersReducedMotion() || durationMs <= 0) {
+      window.scrollTo(0, destY);
+      return;
+    }
+
+    const startY = window.scrollY || 0;
+    const delta = destY - startY;
+    if (Math.abs(delta) < 2) return;
+
+    const startTime = performance.now();
+    const stopOnUserInput = () => cancelSmoothScroll();
+    window.addEventListener("wheel", stopOnUserInput, { passive: true, once: true });
+    window.addEventListener("touchstart", stopOnUserInput, { passive: true, once: true });
+
+    function step(now) {
+      const t = Math.min(1, (now - startTime) / durationMs);
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      window.scrollTo(0, startY + delta * eased);
+      if (t < 1) {
+        activeScrollRaf = requestAnimationFrame(step);
+      } else {
+        activeScrollRaf = 0;
+        window.removeEventListener("wheel", stopOnUserInput);
+        window.removeEventListener("touchstart", stopOnUserInput);
+      }
+    }
+
+    activeScrollRaf = requestAnimationFrame(step);
+  }
+
+  function setupGuideDrawer(guideControl, onLayoutChange) {
     const toggleBtn = document.getElementById("guide-toggle-btn");
     const toggleLabel = document.getElementById("guide-toggle-label");
     const drawer = document.getElementById("guide-drawer");
+    const topbar = document.getElementById("topbar");
     if (!toggleBtn || !drawer) return;
 
     toggleBtn.addEventListener("click", () => {
-      const isOpen = drawer.dataset.open === "true";
-      const nextOpen = !isOpen;
+      const nextOpen = drawer.dataset.open !== "true";
       drawer.dataset.open = nextOpen ? "true" : "false";
       drawer.setAttribute("aria-hidden", nextOpen ? "false" : "true");
       toggleBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
@@ -178,6 +221,14 @@
       }
       if (nextOpen) {
         requestAnimationFrame(() => guideControl.sync());
+        setTimeout(() => {
+          const headerH = topbar ? topbar.offsetHeight : 64;
+          const targetTop = drawer.getBoundingClientRect().top + window.scrollY - headerH - 16;
+          smoothScrollTo(targetTop, 960);
+        }, 110);
+      }
+      if (typeof onLayoutChange === "function") {
+        setTimeout(onLayoutChange, 380);
       }
     });
   }
@@ -217,7 +268,7 @@
         await navigator.clipboard.writeText(text);
         return true;
       } catch {
-        // Fall through to execCommand when blocked in embedded iframes
+        // Sandboxed iframes block async clipboard API; fall through to execCommand.
       }
     }
 
@@ -236,9 +287,7 @@
       const ok = document.execCommand("copy");
       document.body.removeChild(ta);
       if (ok) return true;
-    } catch {
-      // Clipboard blocked by sandbox
-    }
+    } catch {}
     return false;
   }
 
@@ -251,9 +300,7 @@
         sel.removeAllRanges();
         sel.addRange(range);
       }
-    } catch {
-      // Ignore selection error
-    }
+    } catch {}
   }
 
   function setupCopyButtons() {
@@ -346,8 +393,10 @@
 
   function setupScrollChoreography() {
     const topbar = document.getElementById("topbar");
+    const overviewGrid = document.querySelector(".overview-grid");
     const stageWrap = document.querySelector(".stage-wrap");
     const stageFrame = document.getElementById("stage-frame");
+    const overviewCopy = document.querySelector(".overview-copy");
     const navLinks = Array.from(document.querySelectorAll(".nav-links a[href^='#']"));
     const allAnchorLinks = Array.from(document.querySelectorAll(".topbar a[href^='#']"));
     const sections = navLinks
@@ -368,7 +417,6 @@
 
     const reduced = prefersReducedMotion();
 
-    // Smart centered anchor scrolling: fits & centers sections cleanly below the sticky header
     allAnchorLinks.forEach((link) => {
       link.addEventListener("click", (event) => {
         const href = link.getAttribute("href");
@@ -383,12 +431,10 @@
         let destY;
         if (href === "#download") {
           destY = 0;
-        } else if (href === "#interface" && stageFrame && window.innerWidth > 960) {
-          // Scroll directly to the aligned resting position where the sticky Start Page locks beside the text
-          const grid = target.querySelector(".overview-grid") || target;
-          const gridTop = grid.getBoundingClientRect().top + window.scrollY;
+        } else if (href === "#interface" && overviewGrid && stageFrame && window.innerWidth > 960) {
+          const gridTop = overviewGrid.getBoundingClientRect().top + window.scrollY;
           const stageH = stageFrame.offsetHeight;
-          const alignedTop = gridTop + Math.max(0, grid.offsetHeight - stageH);
+          const alignedTop = gridTop + Math.max(0, overviewGrid.offsetHeight - stageH);
           if (stageH <= availH - 28) {
             destY = alignedTop - headerH - (availH - stageH) / 2;
           } else {
@@ -405,8 +451,7 @@
           }
         }
 
-        destY = Math.max(0, Math.round(destY));
-        window.scrollTo({ top: destY, behavior: reduced ? "auto" : "smooth" });
+        smoothScrollTo(destY, 820);
         if (history.replaceState) {
           history.replaceState(null, "", href === "#download" ? window.location.pathname : href);
         }
@@ -466,22 +511,37 @@
         });
       }
 
-      // Smooth upward glide into the sticky lock point below the header, then crisp 1:1 lock
-      if (stageWrap && stageFrame && !reduced && window.innerWidth > 960) {
-        const rect = stageWrap.getBoundingClientRect();
+      if (overviewGrid && stageWrap && stageFrame && overviewCopy && !reduced && window.innerWidth > 960) {
+        const gridRect = overviewGrid.getBoundingClientRect();
         const vh = window.innerHeight || 800;
         const lockTop = 84;
-        if (rect.top <= lockTop + 2) {
+        const stageH = stageFrame.offsetHeight;
+        const runway = Math.max(1, overviewGrid.offsetHeight - stageH);
+        const startY = gridRect.top + y - vh;
+        const lockY = gridRect.top + y - lockTop;
+        const endY = lockY + runway;
+
+        const imgProgress = Math.min(1, Math.max(0, (y - startY) / Math.max(1, lockY - startY)));
+        const imgEased = 1 - Math.pow(1 - imgProgress, 2);
+        if (imgProgress >= 1) {
           stageFrame.style.transform = "";
-        } else if (rect.top < vh) {
-          const progress = Math.min(1, Math.max(0, (vh - rect.top) / Math.max(1, vh - lockTop)));
-          const eased = 1 - Math.pow(1 - progress, 2);
-          const translateY = (1 - eased) * 28;
-          const scale = 0.975 + 0.025 * eased;
-          stageFrame.style.transform = `translate3d(0, ${translateY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+        } else {
+          const ty = (1 - imgEased) * 30;
+          const sc = 0.978 + 0.022 * imgEased;
+          stageFrame.style.transform = `translate3d(0, ${ty.toFixed(1)}px, 0) scale(${sc.toFixed(4)})`;
         }
-      } else if (stageFrame) {
-        stageFrame.style.transform = "";
+
+        const copyProgress = Math.min(1, Math.max(0, (y - startY) / Math.max(1, endY - startY)));
+        const copyEased = 1 - Math.pow(1 - copyProgress, 1.85);
+        if (copyProgress >= 1) {
+          overviewCopy.style.transform = "";
+        } else {
+          const copyTy = (1 - copyEased) * 116;
+          overviewCopy.style.transform = `translate3d(0, ${copyTy.toFixed(1)}px, 0)`;
+        }
+      } else {
+        if (stageFrame) stageFrame.style.transform = "";
+        if (overviewCopy) overviewCopy.style.transform = "";
       }
     }
 
@@ -496,6 +556,7 @@
       { passive: true }
     );
     onScrollFrame();
+    return { measureSections };
   }
 
   function setupLightbox() {
@@ -577,9 +638,7 @@
       }
 
       applyDownloadFields();
-    } catch {
-      // Offline or GitHub API rate-limited: v0.1.0 fallback links remain active.
-    }
+    } catch {}
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -595,12 +654,12 @@
     applyDownloadFields();
     osControl.select(state.os, false, false);
     guideControl.select("host", false, false);
-    setupGuideDrawer(guideControl);
+    const scrollCtrl = setupScrollChoreography();
+    setupGuideDrawer(guideControl, scrollCtrl.measureSections);
     setupAccordions();
     setupCopyButtons();
     setupCursorSpotlight();
     setupLightbox();
-    setupScrollChoreography();
     hydrateLatestRelease();
 
     requestAnimationFrame(() => {

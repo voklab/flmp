@@ -48,7 +48,6 @@ html {
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  scroll-behavior: smooth;
   scroll-padding-top: 96px;
   color-scheme: dark;
 }
@@ -62,7 +61,6 @@ body {
   position: relative;
 }
 
-/* Quiet Studio Ambient Glow (pure radial gradients: zero blur() GPU stall) */
 .ambient-backdrop {
   position: fixed;
   inset: 0;
@@ -117,7 +115,6 @@ body {
   }
 }
 
-/* Full-width Minimal Hairline Header */
 .topbar {
   position: sticky;
   top: 0;
@@ -236,7 +233,6 @@ body {
   outline: none;
 }
 
-/* Single Meaningful Live Status Pill */
 .status-pill {
   display: inline-flex;
   align-items: center;
@@ -299,7 +295,6 @@ body {
   }
 }
 
-/* Main Content Container */
 .page-shell {
   position: relative;
   z-index: 1;
@@ -309,7 +304,6 @@ body {
   padding: 0 28px 96px;
 }
 
-/* Liquid Glass Surface (compositor-friendly: crisp layered glass without per-frame backdrop-blur stalls) */
 .glass-card {
   position: relative;
   border-radius: var(--radius-card);
@@ -339,7 +333,6 @@ body {
   pointer-events: none;
 }
 
-/* Subtle Cursor Spotlight Surface */
 .spotlight-surface {
   --mx: 50%;
   --my: 50%;
@@ -383,7 +376,6 @@ body {
   max-width: 100%;
 }
 
-/* Hero Section */
 .hero-section {
   padding-top: 72px;
   padding-bottom: 24px;
@@ -499,7 +491,6 @@ body {
   color: #52525b;
 }
 
-/* Download Card */
 .download-card {
   display: flex;
   flex-direction: column;
@@ -528,7 +519,6 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Gliding Segmented Control */
 .segmented {
   position: relative;
   display: grid;
@@ -613,7 +603,6 @@ body {
   color: var(--emerald-dot);
 }
 
-/* Sequenced Zero-Overlap OS Cross-Fade (runs alongside pill glide: 90ms out, 95ms delay, 260ms silky in) */
 .os-meta-stack {
   display: grid;
   justify-items: end;
@@ -666,7 +655,6 @@ body {
     visibility 0s linear 95ms;
 }
 
-/* Tactile Studio Emerald Button */
 .btn-primary {
   position: relative;
   overflow: hidden;
@@ -750,7 +738,6 @@ body {
   border-color: var(--emerald-dot);
 }
 
-/* Ghost & Tactile Copy / Tutorial Toggle Buttons */
 .btn-ghost {
   appearance: none;
   display: inline-flex;
@@ -859,7 +846,6 @@ body {
   }
 }
 
-/* Command Row */
 .cmd-block {
   display: flex;
   flex-direction: column;
@@ -903,7 +889,6 @@ body {
   padding: 2px 0;
 }
 
-/* Smooth Animated Collapse / Expand Drawer */
 .drawer-body {
   display: grid;
   grid-template-rows: 0fr;
@@ -997,7 +982,6 @@ body {
   font-weight: 600;
 }
 
-/* Inline code chip shared across copy blocks */
 p code,
 .overview-point-desc code,
 .compat-detail code,
@@ -1010,7 +994,6 @@ p code,
   color: var(--text-primary);
 }
 
-/* Chapter Spacing */
 .section {
   margin-top: 116px;
   scroll-margin-top: 96px;
@@ -1041,7 +1024,6 @@ p code,
   max-width: 56ch;
 }
 
-/* Single Clean Overview + Apple-Style Sticky Scroll Lock + Expandable Visual Guide */
 .overview-grid {
   display: grid;
   grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
@@ -1059,8 +1041,8 @@ p code,
   flex-direction: column;
   gap: 26px;
   min-width: 0;
-  padding-top: 320px;
-  padding-bottom: 80px;
+  padding-top: 260px;
+  padding-bottom: 64px;
 }
 
 .overview-points {
@@ -1265,7 +1247,6 @@ p code,
   font-weight: 600;
 }
 
-/* How It Works: Simplified FLMP-Palette Architecture Diagram */
 .arch-card {
   padding: 24px;
   display: flex;
@@ -1501,7 +1482,6 @@ p code,
   border-color: var(--emerald-dot);
 }
 
-/* What Syncs: Spacious 2x2 Spotlight Liquid Glass Grid */
 .sync-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1583,7 +1563,6 @@ p code,
   font-weight: 600;
 }
 
-/* Dedicated Compatibility Matrix Section */
 .compat-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1650,7 +1629,6 @@ p code,
   white-space: nowrap;
 }
 
-/* Good to Know (Slimmer, Uncluttered Typographic Section) */
 .notes-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1690,7 +1668,6 @@ p code,
   margin-top: 22px;
 }
 
-/* Clean Unboxed Footer */
 .site-footer {
   margin-top: 112px;
   padding-top: 32px;
@@ -1745,7 +1722,6 @@ p code,
   max-width: 78ch;
 }
 
-/* Smooth Animated Lightbox (zero blur layer when closed) */
 .lightbox {
   position: fixed;
   inset: 0;
@@ -1808,7 +1784,6 @@ p code,
   background: var(--bg-canvas);
 }
 
-/* Scroll Reveal (no permanent will-change VRAM bloat) */
 html.anim-ready [data-reveal] {
   opacity: 0;
   transform: translate3d(0, 24px, 0) scale(0.988);
@@ -1823,7 +1798,6 @@ html.anim-ready [data-reveal].is-visible {
   transform: none;
 }
 
-/* Responsive Breakpoints */
 @media (max-width: 960px) {
   .hero-section {
     padding-top: 48px;
@@ -1955,7 +1929,6 @@ html.anim-ready [data-reveal].is-visible {
   }
 }
 
-/* Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
