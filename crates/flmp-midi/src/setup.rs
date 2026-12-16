@@ -364,25 +364,157 @@ pub fn detect_fl_studio_path() -> Option<PathBuf> {
     scan_fl_studio_installations().into_iter().next()
 }
 
-/// Locate FL Studio's official clean starter `.flp` template (`Basic with limiter.flp` or `Empty.flp`)
-/// so a fresh collaboration session can be disk-anchored on minute 1 without synthetic `.flp` bytes.
+fn resolve_fl_template_macro_path(
+    raw: &str,
+    fl_factory_root: &Path,
+    fl_user_data_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let resolved = if let Some(rest) = normalized
+        .strip_prefix("%FLStudioFactoryData%/")
+        .or_else(|| normalized.strip_prefix("%FLStudioFactoryData%"))
+    {
+        let mut p = fl_factory_root.to_path_buf();
+        for comp in rest.split('/').filter(|c| !c.is_empty()) {
+            p.push(comp);
+        }
+        p
+    } else if let Some(rest) = normalized
+        .strip_prefix("%FLStudioUserData%/")
+        .or_else(|| normalized.strip_prefix("%FLStudioUserData%"))
+    {
+        let mut p = fl_user_data_dir?.to_path_buf();
+        for comp in rest.split('/').filter(|c| !c.is_empty()) {
+            p.push(comp);
+        }
+        p
+    } else {
+        PathBuf::from(trimmed)
+    };
+    resolved
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("flp"))
+        .then_some(resolved)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_reg_xml_template(xml: &str) -> Option<String> {
+    // Pick the last (highest-version) `<Value Name="Template" ...>...</Value>` entry in reg.xml.
+    let marker = "Name=\"Template\"";
+    let mut found: Option<String> = None;
+    let mut rest = xml;
+    while let Some(idx) = rest.find(marker) {
+        rest = &rest[idx + marker.len()..];
+        let Some(gt) = rest.find('>') else {
+            break;
+        };
+        rest = &rest[gt + 1..];
+        let Some(end) = rest.find("</Value>") else {
+            break;
+        };
+        let val = rest[..end].trim();
+        if !val.is_empty() {
+            found = Some(val.to_string());
+        }
+        rest = &rest[end + "</Value>".len()..];
+    }
+    found
+}
+
+fn detect_host_configured_template(fl_factory_root: &Path) -> Option<PathBuf> {
+    let user_data = default_fl_user_data_dir().ok();
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")?;
+        let reg_xml = PathBuf::from(home)
+            .join("Library")
+            .join("Preferences")
+            .join("Image-Line")
+            .join("reg.xml");
+        let xml = std::fs::read_to_string(reg_xml).ok()?;
+        let raw = parse_macos_reg_xml_template(&xml)?;
+        let path = resolve_fl_template_macro_path(&raw, fl_factory_root, user_data.as_deref())?;
+        path.is_file().then_some(path)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("reg")
+            .args(["query", r"HKCU\Software\Image-Line"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let mut keys: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.to_ascii_lowercase().contains("fl studio"))
+            .map(String::from)
+            .collect();
+        keys.sort_by(|a, b| {
+            fl_path_version_score(Path::new(b)).cmp(&fl_path_version_score(Path::new(a)))
+        });
+        for key in keys {
+            let general_key = format!(r"{key}\General");
+            let Ok(q) = std::process::Command::new("reg")
+                .args(["query", &general_key, "/v", "Template"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            else {
+                continue;
+            };
+            if !q.status.success() {
+                continue;
+            }
+            for line in String::from_utf8_lossy(&q.stdout).lines() {
+                if let Some(pos) = line.find("REG_SZ") {
+                    let raw = line[pos + "REG_SZ".len()..].trim();
+                    if let Some(path) =
+                        resolve_fl_template_macro_path(raw, fl_factory_root, user_data.as_deref())
+                        && path.is_file()
+                    {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (fl_factory_root, user_data);
+        None
+    }
+}
+
+/// Locate the Host's configured FL Studio default template (so joining collaborators inherit the
+/// Host's exact startup presets & plugins), falling back to FL Studio's official `Empty.flp`.
 pub fn find_fl_starter_template(fl_install_path: Option<&Path>) -> Option<PathBuf> {
     let target = fl_install_path
         .and_then(normalize_fl_install_path)
         .or_else(detect_fl_studio_path)?;
 
     #[cfg(target_os = "macos")]
-    let templates_root = target
-        .join("Contents")
-        .join("Resources")
-        .join("FL")
-        .join("Data")
-        .join("Templates");
-    #[cfg(windows)]
-    let templates_root = target.parent()?.join("Data").join("Templates");
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let templates_root = target.parent()?.join("Data").join("Templates");
+    let fl_factory_root = target.join("Contents").join("Resources").join("FL");
+    #[cfg(not(target_os = "macos"))]
+    let fl_factory_root = target.parent()?.to_path_buf();
 
+    if let Some(host_tpl) = detect_host_configured_template(&fl_factory_root) {
+        return Some(host_tpl);
+    }
+
+    let templates_root = fl_factory_root.join("Data").join("Templates");
     for rel in [
         Path::new("Minimal").join("Empty").join("Empty.flp"),
         Path::new("Empty").join("Empty.flp"),
@@ -1424,5 +1556,52 @@ mod tests {
         let patched = patch_macos_reg_xml(xml, "FLMP Link", "FLMP", 254).unwrap();
         assert!(patched.contains(r#"<Key Name="José Übung">"#));
         assert_eq!(patched.matches(r#"<Key Name="FLMP Link">"#).count(), 2);
+    }
+
+    #[test]
+    fn parses_host_default_template_and_expands_fl_macros_safely() {
+        let xml = r#"<XMLReg>
+  <Key Name="FL Studio 21">
+    <Value Name="Template" Type="2">%FLStudioFactoryData%/Data/Templates/Minimal/Empty/Empty.flp</Value>
+  </Key>
+  <Key Name="FL Studio 26">
+    <Value Name="Template" Type="2">%FLStudioUserData%/Projects/Templates/Default.4/Default.4.flp</Value>
+  </Key>
+</XMLReg>"#;
+        let raw = parse_macos_reg_xml_template(xml).expect("template value");
+        assert!(raw.ends_with("Default.4.flp"));
+
+        let factory = Path::new("/FL/Factory");
+        let user_data = Path::new("/Users/test/FLData");
+        let resolved =
+            resolve_fl_template_macro_path(&raw, factory, Some(user_data)).expect("resolved");
+        assert_eq!(
+            resolved,
+            PathBuf::from("/Users/test/FLData/Projects/Templates/Default.4/Default.4.flp")
+        );
+
+        let factory_res = resolve_fl_template_macro_path(
+            r"%FLStudioFactoryData%\Data\Templates\Empty\Empty.flp",
+            factory,
+            Some(user_data),
+        )
+        .expect("factory resolved");
+        assert_eq!(
+            factory_res,
+            PathBuf::from("/FL/Factory/Data/Templates/Empty/Empty.flp")
+        );
+
+        assert!(
+            resolve_fl_template_macro_path(r"\\evil\share\bad.flp", factory, Some(user_data))
+                .is_none()
+        );
+        assert!(
+            resolve_fl_template_macro_path(
+                "%FLStudioUserData%/../escape.flp",
+                factory,
+                Some(user_data)
+            )
+            .is_none()
+        );
     }
 }

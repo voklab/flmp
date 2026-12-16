@@ -23,6 +23,8 @@ pub(super) struct SessionRuntime {
     pub(super) loading_started_at: Option<Instant>,
     pub(super) fl_version_supported: bool,
     pub(super) auto_save_hold_until: Instant,
+    pub(super) auto_sync_due_at: Option<Instant>,
+    pub(super) last_auto_sync_at: Option<Instant>,
     pub(super) active_session_gen: Arc<std::sync::atomic::AtomicU64>,
     pub(super) next_ckpt_rev: u64,
     pub(super) tracked_manifests: HashMap<[u8; 32], AssetManifest>,
@@ -139,6 +141,8 @@ pub(super) async fn run_controller_loop(
         loading_started_at: None,
         fl_version_supported: true,
         auto_save_hold_until: Instant::now(),
+        auto_sync_due_at: None,
+        last_auto_sync_at: None,
         active_session_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         next_ckpt_rev: 1,
         tracked_manifests: HashMap::new(),
@@ -237,7 +241,101 @@ impl SessionRuntime {
         }
     }
 
+    pub(super) fn maybe_auto_load_ready_checkpoint(&mut self) {
+        if matches!(self.active_net, ActiveNet::None)
+            || !self.fl_version_supported
+            || matches!(self.sync_phase, SyncPhase::LoadingCheckpoint { .. })
+            || self.bridge_is_mock
+        {
+            return;
+        }
+        let is_first_join_inherit = self.sync_phase == SyncPhase::AwaitingProjectLoad
+            && matches!(self.active_net, ActiveNet::Client(_));
+
+        let action = {
+            let v = self.view.lock().unwrap();
+            let allow_mid_session = v.auto_load_updates
+                && v.local_structure_dirty.is_none()
+                && v.pending_notes.is_empty();
+            if !is_first_join_inherit && !allow_mid_session {
+                return;
+            }
+            if !is_first_join_inherit && is_mouse_button_down() {
+                return;
+            }
+            v.quarantined_checkpoints
+                .iter()
+                .rev()
+                .find(|item| {
+                    item.inspection_ok
+                        && item.all_bundled_samples_ready()
+                        && (is_first_join_inherit || !item.is_fork)
+                })
+                .map(|item| {
+                    let dest_path = v.active_project_path.as_ref().map(|linked| {
+                        flmp_assets::delta::versioned_checkpoint_path(
+                            linked,
+                            item.quarantined.checkpoint_rev,
+                            &item.quarantined.hash,
+                        )
+                    });
+                    UiAction::ApproveCheckpoint {
+                        author_id: item.author_id,
+                        checkpoint_rev: item.quarantined.checkpoint_rev,
+                        expected_hash: item.quarantined.hash,
+                        dest_path,
+                        open_in_fl: true,
+                    }
+                })
+        };
+        if let Some(act) = action {
+            let _ = self.self_tx.send(act);
+        }
+    }
+
     fn handle_flp_watch_tick(&mut self) {
+        // 1. Change-triggered background auto-sync (~3s after adding a plugin, Mixer FX, sample, or Playlist edit).
+        if let Some(due) = self.auto_sync_due_at
+            && Instant::now() >= due
+        {
+            let cooldown_ok = self
+                .last_auto_sync_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(6));
+            let phase_ok = !matches!(self.active_net, ActiveNet::None)
+                && self.fl_version_supported
+                && !matches!(
+                    self.sync_phase,
+                    SyncPhase::AwaitingProjectLoad | SyncPhase::LoadingCheckpoint { .. }
+                );
+            if phase_ok && cooldown_ok {
+                let ready = {
+                    let v = self.view.lock().unwrap();
+                    v.auto_sync_enabled
+                        && v.can_edit()
+                        && v.fl_connected
+                        && v.active_project_path.is_some()
+                        && v.pending_notes.is_empty()
+                        && v.active_missing_plugins.is_empty()
+                        && v.local_structure_dirty.is_some()
+                };
+                if ready {
+                    if is_mouse_button_down() {
+                        // Wait until the user finishes dragging before triggering save.
+                        self.auto_sync_due_at = Some(Instant::now() + Duration::from_millis(1500));
+                    } else {
+                        self.auto_sync_due_at = None;
+                        self.last_auto_sync_at = Some(Instant::now());
+                        let _ = self.self_tx.send(UiAction::SyncStructureNow);
+                    }
+                } else {
+                    self.auto_sync_due_at = None;
+                }
+            }
+        }
+
+        // 2. Auto-load ready incoming checkpoints on first join (or when Auto-Load is enabled).
+        self.maybe_auto_load_ready_checkpoint();
+
         let can_watch_save = !matches!(self.active_net, ActiveNet::None)
             && !matches!(
                 self.sync_phase,

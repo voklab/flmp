@@ -1629,7 +1629,7 @@ dependencies = [
 
 [[package]]
 name = "flmp-assets"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "blake3",
  "fastcdc",
@@ -1640,7 +1640,7 @@ dependencies = [
 
 [[package]]
 name = "flmp-daemon"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1662,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "flmp-midi"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "flmp-protocol",
  "midir",
@@ -1680,7 +1680,7 @@ dependencies = [
 
 [[package]]
 name = "flmp-net"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "bytes",
  "data-encoding",
@@ -1698,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "flmp-protocol"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "blake3",
  "postcard",

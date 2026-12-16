@@ -514,13 +514,9 @@ impl SessionRuntime {
                 }
             }
             UiAction::SyncStructureNow => {
-                let (linked_opt, fl_path, fl_conn) = {
+                let (linked_opt, fl_conn) = {
                     let v = self.view.lock().unwrap();
-                    (
-                        v.active_project_path.clone(),
-                        v.prefs.fl_studio_path.clone(),
-                        v.fl_connected,
-                    )
+                    (v.active_project_path.clone(), v.fl_connected)
                 };
                 if !fl_conn {
                     self.view.lock().unwrap().error_banner = Some(
@@ -542,17 +538,8 @@ impl SessionRuntime {
                     return;
                 }
                 if let Some(b) = &self.bridge {
-                    let cmd_tx = b.cmd_tx.clone();
-                    tokio::spawn(async move {
-                        let fl_opt = fl_path.clone();
-                        let _ =
-                            tokio::task::spawn_blocking(move || focus_fl_studio(fl_opt.as_deref()))
-                                .await;
-                        tokio::time::sleep(Duration::from_millis(120)).await;
-                        let _ = cmd_tx.send(flmp_midi::bridge::BridgeCommand::TriggerSave {
-                            save_new: false,
-                        });
-                    });
+                    // MIDI `FPT_Save` runs directly inside FL Studio without needing to steal OS focus.
+                    b.trigger_save(false);
                     let mut v = self.view.lock().unwrap();
                     v.error_banner = None;
                     v.status_banner = Some("Saving in FL Studio and syncing new sounds...".into());
@@ -563,30 +550,35 @@ impl SessionRuntime {
                 let mut v = self.view.lock().unwrap();
                 v.share_solo = enabled;
                 v.push_log(if enabled {
-                    "Shared Solo enabled — soloing tracks now syncs with peers."
+                    "Private Solo Off — soloing tracks now syncs with everyone."
                 } else {
-                    "Local Solo mode — soloing tracks stays private on your machine."
+                    "Private Solo On — soloing tracks stays private on your speakers."
                 });
                 (self.repaint)();
             }
-            UiAction::AcquireBaton => match &self.active_net {
-                ActiveNet::Host(h) => {
-                    let _ = h.cmd_tx.send(HostCommand::AcquireBaton);
+            UiAction::SetAutoSync(enabled) => {
+                if !enabled {
+                    self.auto_sync_due_at = None;
                 }
-                ActiveNet::Client(c) => {
-                    let _ = c.cmd_tx.send(ClientCommand::AcquireBaton);
-                }
-                ActiveNet::None => {}
-            },
-            UiAction::ReleaseBaton => match &self.active_net {
-                ActiveNet::Host(h) => {
-                    let _ = h.cmd_tx.send(HostCommand::ReleaseBaton);
-                }
-                ActiveNet::Client(c) => {
-                    let _ = c.cmd_tx.send(ClientCommand::ReleaseBaton);
-                }
-                ActiveNet::None => {}
-            },
+                let mut v = self.view.lock().unwrap();
+                v.auto_sync_enabled = enabled;
+                v.push_log(if enabled {
+                    "Auto-Sync On — new plugins, FX & samples sync automatically after a 3s pause."
+                } else {
+                    "Auto-Sync Off — click Sync New Sounds (or Cmd+S/Ctrl+S) to share changes."
+                });
+                (self.repaint)();
+            }
+            UiAction::SetAutoLoadUpdates(enabled) => {
+                let mut v = self.view.lock().unwrap();
+                v.auto_load_updates = enabled;
+                v.push_log(if enabled {
+                    "Auto-Load On — incoming updates open in FL Studio automatically when idle."
+                } else {
+                    "Auto-Load Off — click Load Update in FL when you're ready."
+                });
+                (self.repaint)();
+            }
             UiAction::UndoMyEdit => match &self.active_net {
                 ActiveNet::Host(h) => {
                     let _ = h.cmd_tx.send(HostCommand::LocalUndo);
@@ -903,6 +895,8 @@ impl SessionRuntime {
                 self.local_generation = 0;
                 self.session_topology = self.local_topology;
                 self.auto_save_hold_until = Instant::now();
+                self.auto_sync_due_at = None;
+                self.last_auto_sync_at = None;
                 self.tracked_manifests.clear();
                 self.local_offered_chunks.clear();
                 self.last_synced_notes.clear();

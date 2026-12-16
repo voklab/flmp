@@ -331,11 +331,17 @@ impl SessionRuntime {
                 self.sync_phase = SyncPhase::OutOfStep {
                     reason: reason.clone(),
                 };
-                {
+                // Schedule background change-triggered auto-sync (~3 s debounce) so bursts of
+                // sample/plugin drops coalesce into one clean save without clashing on rows.
+                let auto_on = {
                     let mut v = self.view.lock().unwrap();
                     v.local_structure_dirty = Some(summary.clone());
                     v.sync_phase = self.sync_phase.clone();
-                    v.push_log(format!("Structure changed: {summary} (save to sync)"));
+                    v.push_log(format!("Structure changed: {summary}"));
+                    v.auto_sync_enabled && v.active_project_path.is_some()
+                };
+                if auto_on {
+                    self.auto_sync_due_at = Some(Instant::now() + Duration::from_secs(3));
                 }
                 (self.repaint)();
             }
@@ -603,6 +609,7 @@ impl SessionRuntime {
                                 "FLMP: Update ready ({summary}) — click Load Update in FLMP"
                             ));
                         }
+                        self.maybe_auto_load_ready_checkpoint();
                     }
                 }
                 (self.repaint)();
@@ -648,8 +655,11 @@ impl SessionRuntime {
                     compressed,
                     &data,
                 );
-                if newly_ready && let Some(b) = &self.bridge {
-                    b.show_hint("FLMP: Audio samples downloaded — update ready to load!");
+                if newly_ready {
+                    if let Some(b) = &self.bridge {
+                        b.show_hint("FLMP: Audio samples downloaded — update ready to load!");
+                    }
+                    self.maybe_auto_load_ready_checkpoint();
                 }
                 (self.repaint)();
             }
@@ -866,7 +876,7 @@ impl SessionRuntime {
                 if ok && let Some(b) = &self.bridge {
                     if bundled_samples.is_empty() {
                         b.show_hint(format!(
-                            "FLMP: Update ready ({summary}) — click Load Update in FLMP"
+                            "FLMP: Update ready ({summary}) — loading in FL Studio"
                         ));
                     } else {
                         b.show_hint(format!(
@@ -874,6 +884,9 @@ impl SessionRuntime {
                             bundled_samples.len()
                         ));
                     }
+                }
+                if ok {
+                    self.maybe_auto_load_ready_checkpoint();
                 }
                 (self.repaint)();
             }
@@ -918,8 +931,11 @@ impl SessionRuntime {
                     compressed,
                     &data,
                 );
-                if newly_ready && let Some(b) = &self.bridge {
-                    b.show_hint("FLMP: Audio samples downloaded — update ready to load!");
+                if newly_ready {
+                    if let Some(b) = &self.bridge {
+                        b.show_hint("FLMP: Audio samples downloaded — update ready to load!");
+                    }
+                    self.maybe_auto_load_ready_checkpoint();
                 }
                 (self.repaint)();
             }

@@ -203,28 +203,43 @@ impl FlmpApp {
     }
 
     fn render_sync_guard_banners(&mut self, ui: &mut egui::Ui, snap: &SessionView) {
-        // 1b. Live Sync Lifecycle & Structural Guard Banners (plain-English, zero jargon)
+        // 1b. Live Sync Lifecycle & Structural Guard Banners (single clear card — never stack yellow + green!)
+        let has_incoming_update = !snap.quarantined_checkpoints.is_empty();
         if let Some(dirty_summary) = &snap.local_structure_dirty
             && snap.can_edit()
         {
             ui.add_space(12.0);
             tinted_glass_card(ui, ACCENT_EMERALD, |ui| {
-                section_heading(ui, "New Sounds Ready to Share", None);
-                ui.add_space(4.0);
-                wrapped_label(
+                let will_auto_sync = snap.auto_sync_enabled
+                    && snap.active_project_path.is_some()
+                    && snap.active_missing_plugins.is_empty()
+                    && snap.pending_notes.is_empty();
+                section_heading(
                     ui,
-                    RichText::new(format!(
-                        "{dirty_summary} — Channel Rack knobs are paused so your track layout stays aligned until everyone loads this update."
-                    ))
-                    .size(12.0)
-                    .color(TEXT_SECONDARY),
+                    if will_auto_sync {
+                        "Auto-Syncing New Sounds..."
+                    } else {
+                        "New Sounds Ready to Share"
+                    },
+                    None,
                 );
+                ui.add_space(4.0);
+                let body = if will_auto_sync {
+                    format!(
+                        "{dirty_summary} — FLMP will save & share automatically in a few seconds (or click Sync Now)."
+                    )
+                } else {
+                    format!(
+                        "{dirty_summary} — Channel Rack knobs are paused until you share this update so everyone's track rows stay aligned."
+                    )
+                };
+                wrapped_label(ui, RichText::new(body).size(12.0).color(TEXT_SECONDARY));
                 if !snap.active_missing_plugins.is_empty() {
                     ui.add_space(4.0);
                     wrapped_label(
                         ui,
                         RichText::new(format!(
-                            "Warning: this computer is missing {}. Have the plugin owner save structural changes so their preset isn't lost.",
+                            "Auto-sync paused: this computer is missing {}. Have the plugin owner save structural changes so their preset isn't lost.",
                             snap.active_missing_plugins.join(", ")
                         ))
                         .size(11.5)
@@ -233,7 +248,12 @@ impl FlmpApp {
                 }
                 ui.add_space(8.0);
                 let can_sync = snap.pending_notes.is_empty() && snap.fl_connected;
-                if primary_button(ui, "Sync New Sounds", 34.0, can_sync)
+                let btn_lbl = if will_auto_sync {
+                    "Sync Now"
+                } else {
+                    "Sync New Sounds"
+                };
+                if primary_button(ui, btn_lbl, 34.0, can_sync)
                     .on_hover_text(
                         "Saves your beat in FL Studio, bundles any new .wav samples automatically, and sends to everyone",
                     )
@@ -256,29 +276,30 @@ impl FlmpApp {
                     .color(TEXT_SECONDARY),
                 );
                 ui.add_space(6.0);
-                if ghost_compact_button(ui, "Already Loaded — Reconnect Live Sync").clicked() {
+                if ghost_compact_button(ui, "Already Loaded — Resume Live Sync").clicked() {
                     self.controller.send(UiAction::ArmLiveSyncOnCurrentProject);
                 }
             });
-        } else if let SyncPhase::OutOfStep { reason } = &snap.sync_phase {
+        } else if let SyncPhase::OutOfStep { reason } = &snap.sync_phase
+            && !has_incoming_update
+        {
             ui.add_space(12.0);
             tinted_glass_card(ui, DOT_AMBER, |ui| {
-                section_heading(ui, "Out of Step — Channel Knobs Paused", None);
+                section_heading(ui, "Channel Rack Out of Sync", None);
                 ui.add_space(4.0);
                 wrapped_label(ui, RichText::new(reason).size(12.0).color(TEXT_SECONDARY));
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     if snap.can_edit()
-                        && snap.quarantined_checkpoints.is_empty()
                         && snap.active_project_path.is_some()
                         && snap.fl_connected
                         && accent_compact_button(ui, "Sync New Sounds", true).clicked()
                     {
                         self.controller.send(UiAction::SyncStructureNow);
                     }
-                    if ghost_compact_button(ui, "Reconnect Live Sync")
+                    if ghost_compact_button(ui, "Use Current Layout")
                         .on_hover_text(
-                            "Resume Channel Rack & plugin knob sync on your currently open FL Studio project",
+                            "Resume Channel Rack & plugin knob sync using the project currently open in FL Studio",
                         )
                         .clicked()
                     {
@@ -286,21 +307,21 @@ impl FlmpApp {
                     }
                 });
             });
-        } else if snap.awaiting_project_load {
+        } else if snap.awaiting_project_load && !has_incoming_update {
             ui.add_space(12.0);
             tinted_glass_card(ui, DOT_AMBER, |ui| {
-                section_heading(ui, "Open Session Beat to Go Live", None);
+                section_heading(ui, "Waiting for Host's Beat...", None);
                 ui.add_space(4.0);
                 wrapped_label(
                     ui,
                     RichText::new(
-                        "Live edits are paused so your currently open FL Studio beat is never overwritten. Click 'Open Beat in FL Studio' below when the host's beat arrives.",
+                        "Your FL Studio will automatically load the host's template & presets once received so both computers match.",
                     )
                     .size(12.0)
                     .color(TEXT_SECONDARY),
                 );
                 ui.add_space(6.0);
-                if ghost_compact_button(ui, "Already open in FL — Go Live").clicked() {
+                if ghost_compact_button(ui, "Skip — Use My Current FL Beat").clicked() {
                     self.controller.send(UiAction::ArmLiveSyncOnCurrentProject);
                 }
             });
@@ -585,52 +606,32 @@ impl FlmpApp {
     }
 
     fn render_collaborators_and_history_cards(&mut self, ui: &mut egui::Ui, snap: &SessionView) {
-        // 4. Connected Collaborators + Structural Edit Lock (Baton)
+        // 4. Connected Collaborators
         glass_card(ui, |ui| {
             section_heading(ui, &format!("In This Session ({})", snap.peers.len()), None);
             if snap.can_edit() {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    match snap.baton_holder {
-                        Some(holder) if Some(holder) == snap.my_peer_id => {
-                            ui.label(
-                                RichText::new("Structure lock: You (released on save)")
-                                    .size(11.5)
-                                    .color(ACCENT_EMERALD),
-                            );
-                            if ghost_compact_button(ui, "Release").clicked() {
-                                self.controller.send(UiAction::ReleaseBaton);
-                            }
-                        }
-                        Some(holder) => {
-                            ui.label(
-                                RichText::new(format!(
-                                    "Structure lock: {} is editing plugins/playlist",
-                                    snap.peer_name(holder)
-                                ))
-                                .size(11.5)
-                                .color(DOT_AMBER),
-                            );
-                        }
-                        None => {
-                            if ghost_compact_button(ui, "Reserve Structure Lock")
-                                .on_hover_text(
-                                    "Let peers know before adding plugins or editing playlist clips so saves don't conflict",
-                                )
-                                .clicked()
-                            {
-                                self.controller.send(UiAction::AcquireBaton);
-                            }
-                        }
+                    if let Some(holder) = snap.baton_holder
+                        && Some(holder) != snap.my_peer_id
+                    {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} is adding new sounds...",
+                                snap.peer_name(holder)
+                            ))
+                            .size(11.5)
+                            .color(DOT_AMBER),
+                        );
                     }
                     let solo_label = if snap.share_solo {
-                        "Solo: Shared"
+                        "Private Solo: Off"
                     } else {
-                        "Solo: Local"
+                        "Private Solo: On"
                     };
                     if ghost_compact_button(ui, solo_label)
                         .on_hover_text(
-                            "Local by default so soloing a track to audition stays private; click to toggle shared solo",
+                            "When On, soloing a track only affects your own speakers so you don't mute your partner. Click to share solos.",
                         )
                         .clicked()
                     {
@@ -785,9 +786,40 @@ impl FlmpApp {
                     ui,
                     "Studio Sync",
                     Some(&format!(
-                        "Knobs, mixer, FX mix & Piano Roll stream live. Added a plugin, FX, or .wav? Click Sync New Sounds (or {save_shortcut})."
+                        "Knobs, mixer, FX mix & Piano Roll stream live. New plugins, FX & .wav samples auto-sync after a 3s pause (or press {save_shortcut})."
                     )),
                 );
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let auto_sync_lbl = if snap.auto_sync_enabled {
+                        "Auto-Sync: On"
+                    } else {
+                        "Auto-Sync: Manual"
+                    };
+                    if ghost_compact_button(ui, auto_sync_lbl)
+                        .on_hover_text(
+                            "Automatically saves & shares ~3 seconds after you add a plugin, Mixer FX, sample, or Playlist clip",
+                        )
+                        .clicked()
+                    {
+                        self.controller
+                            .send(UiAction::SetAutoSync(!snap.auto_sync_enabled));
+                    }
+                    let auto_load_lbl = if snap.auto_load_updates {
+                        "Auto-Load: On"
+                    } else {
+                        "Auto-Load: 1-Click"
+                    };
+                    if ghost_compact_button(ui, auto_load_lbl)
+                        .on_hover_text(
+                            "When On, incoming updates open in FL Studio automatically when you're idle; when 1-Click, click 'Load Update in FL' when ready",
+                        )
+                        .clicked()
+                    {
+                        self.controller
+                            .send(UiAction::SetAutoLoadUpdates(!snap.auto_load_updates));
+                    }
+                });
                 ui.add_space(8.0);
 
                 let note_lbl = format!("Send Pattern {} Notes", snap.current_pattern);
