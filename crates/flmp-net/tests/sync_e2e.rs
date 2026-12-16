@@ -616,3 +616,331 @@ async fn online_probe_starter_project_delivery_and_baton_free_editor_share() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn simultaneous_saves_never_swap_projects_between_peers_or_host() {
+    use flmp_assets::CheckpointStore;
+
+    let tmp = std::env::temp_dir().join(format!("flmp_sim_save_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let mut host = SessionHost::start(HostConfig {
+        session_name: "SimSaveTest".into(),
+        host_name: "Host".into(),
+        host_color: [52, 211, 153],
+        net_mode: NetMode::LocalOnly,
+        journal_path: None,
+    })
+    .await
+    .expect("start host");
+
+    let host_ckpt = CheckpointStore::open(tmp.join("host_ckpt")).unwrap();
+    let base_bytes =
+        b"FLhd\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00FLdt\x04\x00\x00\x00base".to_vec();
+    let base_path = tmp.join("base.flp");
+    std::fs::write(&base_path, &base_bytes).unwrap();
+    let d1 = host_ckpt
+        .commit_local_flp_portable(&base_path, 1, "base.flp")
+        .unwrap();
+
+    host.cmd_tx
+        .send(HostCommand::CommitCheckpoint {
+            checkpoint_rev: d1.checkpoint_rev,
+            base_hash: d1.base_hash,
+            parent_hash: None,
+            mirror_rev: 0,
+            new_hash: d1.new_hash,
+            uncompressed_size: d1.uncompressed_size,
+            summary: d1.summary.clone(),
+            required_plugins: Vec::new(),
+            bundled_samples: Vec::new(),
+            payload: d1.payload.clone(),
+        })
+        .unwrap();
+    // Wait for initial head promotion to `d1`.
+    let mut head_ready = false;
+    for _ in 0..10 {
+        if let Ok(Some(HostEvent::GenerationChanged {
+            head_checkpoint_hash,
+            ..
+        })) = timeout(Duration::from_secs(5), host.evt_rx.recv()).await
+            && head_checkpoint_hash == Some(d1.new_hash)
+        {
+            head_ready = true;
+            break;
+        }
+    }
+    assert!(head_ready, "initial starter checkpoint must become head");
+
+    // Connect two editor peers: Alice and Bob.
+    let ticket = host.editor_ticket.clone();
+    let mut alice = SessionClient::connect(
+        &ticket,
+        ClientConfig {
+            name: "Alice".into(),
+            color: [244, 114, 182],
+            fl_version: "26.2.1".into(),
+            net_mode: NetMode::LocalOnly,
+            journal_path: None,
+        },
+    )
+    .await
+    .expect("alice connect");
+    let mut bob = SessionClient::connect(
+        &ticket,
+        ClientConfig {
+            name: "Bob".into(),
+            color: [167, 139, 250],
+            fl_version: "26.2.1".into(),
+            net_mode: NetMode::LocalOnly,
+            journal_path: None,
+        },
+    )
+    .await
+    .expect("bob connect");
+
+    // Drain initial starter checkpoint on both Alice and Bob.
+    for client in [&mut alice, &mut bob] {
+        let mut got_starter = false;
+        for _ in 0..12 {
+            if let Ok(Some(ClientEvent::CheckpointReceived { new_hash, .. })) =
+                timeout(Duration::from_secs(5), client.evt_rx.recv()).await
+                && new_hash == d1.new_hash
+            {
+                got_starter = true;
+                break;
+            }
+        }
+        assert!(got_starter, "client should receive starter checkpoint");
+    }
+
+    // 1. Alice and Bob BOTH edit from `d1` without saving, then save simultaneously!
+    let alice_ckpt = CheckpointStore::open(tmp.join("alice_ckpt")).unwrap();
+    let bob_ckpt = CheckpointStore::open(tmp.join("bob_ckpt")).unwrap();
+
+    let alice_path = tmp.join("alice.flp");
+    std::fs::write(
+        &alice_path,
+        b"FLhd\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00FLdt\x05\x00\x00\x00alice",
+    )
+    .unwrap();
+    let d_alice = alice_ckpt
+        .commit_local_flp_portable(&alice_path, 2, "alice.flp")
+        .unwrap();
+
+    let bob_path = tmp.join("bob.flp");
+    std::fs::write(
+        &bob_path,
+        b"FLhd\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00FLdt\x03\x00\x00\x00bob",
+    )
+    .unwrap();
+    let d_bob = bob_ckpt
+        .commit_local_flp_portable(&bob_path, 2, "bob.flp")
+        .unwrap();
+
+    // Alice saves first (parent = d1); host confirms Alice's checkpoint as the winning head.
+    alice
+        .cmd_tx
+        .send(ClientCommand::CommitCheckpoint {
+            checkpoint_rev: d_alice.checkpoint_rev,
+            base_hash: d_alice.base_hash,
+            parent_hash: Some(d1.new_hash),
+            mirror_rev: 0,
+            new_hash: d_alice.new_hash,
+            uncompressed_size: d_alice.uncompressed_size,
+            summary: d_alice.summary.clone(),
+            required_plugins: Vec::new(),
+            bundled_samples: Vec::new(),
+            payload: d_alice.payload.clone(),
+        })
+        .unwrap();
+
+    let mut alice_confirmed = false;
+    for _ in 0..16 {
+        if let Ok(Some(HostEvent::CheckpointReceived {
+            checkpoint_rev,
+            author,
+            base_hash,
+            parent_hash,
+            mirror_rev,
+            new_hash,
+            uncompressed_size,
+            summary,
+            required_plugins,
+            bundled_samples,
+            payload,
+            is_fork,
+        })) = timeout(Duration::from_secs(5), host.evt_rx.recv()).await
+            && new_hash == d_alice.new_hash
+        {
+            assert!(!is_fork);
+            host.cmd_tx
+                .send(HostCommand::ConfirmRemoteCheckpoint {
+                    checkpoint_rev,
+                    author,
+                    base_hash,
+                    parent_hash,
+                    mirror_rev,
+                    new_hash,
+                    uncompressed_size,
+                    summary,
+                    required_plugins,
+                    bundled_samples,
+                    payload,
+                    promote_head: false,
+                })
+                .unwrap();
+            alice_confirmed = true;
+            break;
+        }
+    }
+    assert!(alice_confirmed, "host should receive Alice's checkpoint");
+
+    // Wait until host head advances to `d_alice`.
+    let mut alice_head = false;
+    for _ in 0..12 {
+        if let Ok(Some(HostEvent::GenerationChanged {
+            head_checkpoint_hash,
+            ..
+        })) = timeout(Duration::from_secs(5), host.evt_rx.recv()).await
+            && head_checkpoint_hash == Some(d_alice.new_hash)
+        {
+            alice_head = true;
+            break;
+        }
+    }
+    assert!(alice_head, "Alice's save should win as authoritative head");
+
+    // Now Bob's simultaneous save (still claiming parent = d1!) arrives at the host.
+    bob.cmd_tx
+        .send(ClientCommand::CommitCheckpoint {
+            checkpoint_rev: d_bob.checkpoint_rev,
+            base_hash: d_bob.base_hash,
+            parent_hash: Some(d1.new_hash),
+            mirror_rev: 0,
+            new_hash: d_bob.new_hash,
+            uncompressed_size: d_bob.uncompressed_size,
+            summary: d_bob.summary.clone(),
+            required_plugins: Vec::new(),
+            bundled_samples: Vec::new(),
+            payload: d_bob.payload.clone(),
+        })
+        .unwrap();
+
+    // Host MUST reject Bob's losing simultaneous save (`CheckpointRejected`), NOT emit `CheckpointReceived`!
+    let mut bob_rejected = false;
+    for _ in 0..12 {
+        match timeout(Duration::from_secs(5), host.evt_rx.recv()).await {
+            Ok(Some(HostEvent::CheckpointRejected {
+                rejected_hash,
+                head_checkpoint_hash,
+                ..
+            })) if rejected_hash == d_bob.new_hash => {
+                assert_eq!(head_checkpoint_hash, Some(d_alice.new_hash));
+                bob_rejected = true;
+                break;
+            }
+            Ok(Some(HostEvent::CheckpointReceived { new_hash, .. }))
+                if new_hash == d_bob.new_hash =>
+            {
+                panic!("losing simultaneous save from Bob must NEVER be queued on host");
+            }
+            Ok(Some(_)) => {}
+            _ => break,
+        }
+    }
+    assert!(
+        bob_rejected,
+        "host should emit CheckpointRejected for Bob's losing simultaneous save"
+    );
+
+    // 2. Host itself ALSO tries to commit a stale simultaneous save (parent = d1 != d_alice)!
+    let host_stale_path = tmp.join("host_stale.flp");
+    std::fs::write(
+        &host_stale_path,
+        b"FLhd\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00FLdt\x04\x00\x00\x00host",
+    )
+    .unwrap();
+    let d_host_stale = host_ckpt
+        .commit_local_flp_portable(&host_stale_path, 2, "host_stale.flp")
+        .unwrap();
+
+    host.cmd_tx
+        .send(HostCommand::CommitCheckpoint {
+            checkpoint_rev: d_host_stale.checkpoint_rev,
+            base_hash: d_host_stale.base_hash,
+            parent_hash: Some(d1.new_hash),
+            mirror_rev: 0,
+            new_hash: d_host_stale.new_hash,
+            uncompressed_size: d_host_stale.uncompressed_size,
+            summary: d_host_stale.summary.clone(),
+            required_plugins: Vec::new(),
+            bundled_samples: Vec::new(),
+            payload: d_host_stale.payload.clone(),
+        })
+        .unwrap();
+
+    let mut host_stale_rejected = false;
+    for _ in 0..12 {
+        if let Ok(Some(HostEvent::CheckpointRejected {
+            rejected_hash,
+            head_checkpoint_hash,
+            ..
+        })) = timeout(Duration::from_secs(5), host.evt_rx.recv()).await
+            && rejected_hash == d_host_stale.new_hash
+        {
+            assert_eq!(head_checkpoint_hash, Some(d_alice.new_hash));
+            host_stale_rejected = true;
+            break;
+        }
+    }
+    assert!(
+        host_stale_rejected,
+        "stale simultaneous host commit must be rejected instead of swapping with Alice"
+    );
+
+    // 3. Verify Bob receives Alice's winning checkpoint, while Alice NEVER receives Bob's or Host's losing saves!
+    let mut bob_got_alice = false;
+    for _ in 0..16 {
+        if let Ok(Some(ClientEvent::CheckpointReceived {
+            new_hash, is_fork, ..
+        })) = timeout(Duration::from_secs(5), bob.evt_rx.recv()).await
+            && new_hash == d_alice.new_hash
+        {
+            assert!(!is_fork);
+            bob_got_alice = true;
+            break;
+        }
+    }
+    assert!(bob_got_alice, "Bob must receive Alice's winning checkpoint");
+
+    // Drain Alice's events for 400ms and assert Alice NEVER receives Bob's or Host's losing forks!
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+    while let Ok(Some(ev)) = timeout(
+        deadline.saturating_duration_since(tokio::time::Instant::now()),
+        alice.evt_rx.recv(),
+    )
+    .await
+    {
+        if let ClientEvent::CheckpointReceived { new_hash, .. } = ev {
+            assert_ne!(
+                new_hash, d_bob.new_hash,
+                "winner Alice must NEVER receive Bob's losing simultaneous save"
+            );
+            assert_ne!(
+                new_hash, d_host_stale.new_hash,
+                "winner Alice must NEVER receive Host's stale simultaneous save"
+            );
+        }
+    }
+
+    // Authoritative snapshot head must remain Alice's winning save.
+    let snap = host.snapshot().await.expect("host snapshot");
+    assert_eq!(snap.head_checkpoint_hash, Some(d_alice.new_hash));
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

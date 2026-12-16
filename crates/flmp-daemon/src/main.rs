@@ -2,6 +2,7 @@
 //! FLMP (`flmp` — FlowLink MultiPlayer) daemon, desktop UI, and CLI.
 
 mod icon;
+mod log_file;
 mod prefs;
 mod session;
 mod ui;
@@ -218,14 +219,7 @@ fn main() -> Result<()> {
     if let Some(dir) = std::env::var_os("FLMP_CAPTURE_SCREENSHOTS") {
         return ui::capture_doc_screenshots(std::path::Path::new(&dir));
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new("flmp=info,flmp_net=info,flmp_midi=info")
-            }),
-        )
-        .with_target(false)
-        .init();
+    let _session_log = log_file::init_logging();
 
     let cli = Cli::parse();
 
@@ -569,6 +563,9 @@ async fn run_host_loop(
                     }
                     HostEvent::CheckpointReceived { checkpoint_rev, author, summary, .. } => {
                         println!("[CKPT] Quarantined checkpoint #{checkpoint_rev} from {author}: {summary:?}");
+                    }
+                    HostEvent::CheckpointRejected { author, summary, .. } => {
+                        println!("[CKPT] Rejected simultaneous diverged checkpoint from {author}: {summary:?}");
                     }
                     HostEvent::AssetAvailable { offer, .. } => {
                         println!("[ASSET] {} ({} bytes)", offer.file_name, offer.total_bytes);

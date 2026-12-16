@@ -524,6 +524,21 @@ impl SessionRuntime {
                 if topology.is_some() {
                     self.session_topology = topology;
                 }
+                if head_checkpoint_hash.is_some()
+                    && head_checkpoint_hash == self.last_shared_flp_hash
+                {
+                    // Host's own save won as the authoritative head — clear any stale pending cards.
+                    self.pending_commit_hash = None;
+                    self.local_generation = project_generation;
+                    clear_quarantined_checkpoints(&self.view, &self.ckpt_store);
+                } else if head_checkpoint_hash.is_some() {
+                    if self.pending_commit_hash.is_some() {
+                        self.pending_commit_hash = None;
+                        self.suppress_auto_load_until_manual = true;
+                    }
+                    self.maybe_auto_load_ready_checkpoint();
+                }
+                (self.repaint)();
             }
             HostEvent::NotesCommitted { actor, batch, .. } => {
                 let my_id = self.view.lock().unwrap().my_peer_id;
@@ -563,6 +578,15 @@ impl SessionRuntime {
                 bundled_samples,
                 payload,
             } => {
+                // Defensive guard: never queue a losing simultaneous fork on the host.
+                if is_fork {
+                    let who = self.view.lock().unwrap().peer_name(author);
+                    self.view.lock().unwrap().push_log(format!(
+                        "{who} saved at the same moment — kept the active session beat so neither computer swaps projects."
+                    ));
+                    (self.repaint)();
+                    return;
+                }
                 let plugins_snap = self.installed_plugins.lock().unwrap().clone();
                 let ok = handle_incoming_checkpoint(
                     &self.view,
@@ -574,7 +598,7 @@ impl SessionRuntime {
                     checkpoint_rev,
                     author,
                     base_hash,
-                    is_fork,
+                    false,
                     new_hash,
                     uncompressed_size,
                     summary.clone(),
@@ -582,6 +606,7 @@ impl SessionRuntime {
                     payload.clone(),
                 );
                 // Promote head & fan out to other peers ONLY after full BLAKE3/zstd/FLP verification!
+                // Pass `promote_head: false` so host's CAS strictly enforces first-writer-wins.
                 if ok && let ActiveNet::Host(h) = &self.active_net {
                     let _ = h.cmd_tx.send(HostCommand::ConfirmRemoteCheckpoint {
                         checkpoint_rev,
@@ -595,22 +620,62 @@ impl SessionRuntime {
                         required_plugins,
                         bundled_samples: bundled_samples.clone(),
                         payload,
-                        promote_head: !is_fork,
+                        promote_head: false,
                     });
-                    if !is_fork {
-                        self.sync_phase = SyncPhase::OutOfStep {
-                            reason: format!(
-                                "New project update \"{summary}\" arrived — click Load Update to get in step"
-                            ),
-                        };
-                        self.view.lock().unwrap().sync_phase = self.sync_phase.clone();
-                        if let Some(b) = &self.bridge {
-                            b.show_hint(format!(
-                                "FLMP: Update ready ({summary}) — click Load Update in FLMP"
-                            ));
-                        }
-                        self.maybe_auto_load_ready_checkpoint();
+                    self.sync_phase = SyncPhase::OutOfStep {
+                        reason: format!(
+                            "New project update \"{summary}\" arrived — click Load Update to get in step"
+                        ),
+                    };
+                    self.view.lock().unwrap().sync_phase = self.sync_phase.clone();
+                    if let Some(b) = &self.bridge {
+                        b.show_hint(format!(
+                            "FLMP: Update ready ({summary}) — click Load Update in FLMP"
+                        ));
                     }
+                }
+                (self.repaint)();
+            }
+            HostEvent::CheckpointRejected {
+                author,
+                rejected_hash,
+                summary,
+                head_checkpoint_hash,
+                project_generation,
+            } => {
+                remove_quarantined_by_hash(&self.view, &self.ckpt_store, rejected_hash);
+                let my_id = self.view.lock().unwrap().my_peer_id;
+                if Some(author) == my_id {
+                    // Host saved at the exact same moment as a collaborator whose save arrived first.
+                    self.pending_commit_hash = None;
+                    self.suppress_auto_load_until_manual = true;
+                    self.session_generation = project_generation;
+                    if let Some(h) = head_checkpoint_hash {
+                        self.last_head_checkpoint_hash = Some(h);
+                    }
+                    self.sync_phase = SyncPhase::OutOfStep {
+                        reason: "A collaborator saved just before you — click Load Update to stay on the same beat (your local save is still safely on disk).".into(),
+                    };
+                    {
+                        let mut v = self.view.lock().unwrap();
+                        v.sync_phase = self.sync_phase.clone();
+                        v.status_banner = Some(
+                            "A collaborator saved at the same moment — kept their beat so neither computer swaps projects. Your save is safely on disk; click Load Update to sync up.".into(),
+                        );
+                        v.push_log(format!(
+                            "Kept collaborator's beat instead of \"{summary}\" to prevent a simultaneous-save swap (your file is safely on disk)."
+                        ));
+                    }
+                    if let Some(b) = &self.bridge {
+                        b.show_hint(
+                            "FLMP: Collaborator saved just before you — click Load Update in FLMP (your save is safe on disk)",
+                        );
+                    }
+                } else {
+                    let who = self.view.lock().unwrap().peer_name(author);
+                    self.view.lock().unwrap().push_log(format!(
+                        "{who} saved \"{summary}\" at the same moment — kept the current session beat so neither computer swaps projects."
+                    ));
                 }
                 (self.repaint)();
             }
@@ -786,22 +851,47 @@ impl SessionRuntime {
                 if head_checkpoint_hash.is_some()
                     && head_checkpoint_hash == self.last_shared_flp_hash
                 {
+                    self.pending_commit_hash = None;
                     self.local_generation = project_generation;
+                    clear_quarantined_checkpoints(&self.view, &self.ckpt_store);
                     if let ActiveNet::Client(c) = &self.active_net {
                         let _ = c
                             .cmd_tx
                             .send(ClientCommand::ConfirmLocalGeneration(self.local_generation));
                     }
-                } else if self.local_generation != project_generation
-                    && !matches!(
-                        self.sync_phase,
-                        SyncPhase::AwaitingProjectLoad | SyncPhase::LoadingCheckpoint { .. }
-                    )
-                {
-                    self.sync_phase = SyncPhase::OutOfStep {
-                                reason: "A newer project update is ready — click Load Update to get back in step.".into(),
-                            };
-                    self.view.lock().unwrap().sync_phase = self.sync_phase.clone();
+                } else {
+                    if self.pending_commit_hash.is_some() {
+                        // Our simultaneous save lost the first-writer-wins race — hold off
+                        // auto-loading so we don't silently reload over the user's screen,
+                        // and explain clearly that their save is safely on disk.
+                        self.pending_commit_hash = None;
+                        self.suppress_auto_load_until_manual = true;
+                        let mut v = self.view.lock().unwrap();
+                        v.status_banner = Some(
+                            "A collaborator saved at the same moment — kept their beat so neither computer swaps projects. Your save is safely on disk; click Load Update to sync up.".into(),
+                        );
+                        v.push_log(
+                            "Simultaneous save resolved: kept collaborator's beat so neither computer swaps projects (your local save is safely on disk).",
+                        );
+                        drop(v);
+                        if let Some(b) = &self.bridge {
+                            b.show_hint(
+                                "FLMP: Collaborator saved just before you — click Load Update in FLMP (your save is safe on disk)",
+                            );
+                        }
+                    }
+                    if self.local_generation != project_generation
+                        && !matches!(
+                            self.sync_phase,
+                            SyncPhase::AwaitingProjectLoad | SyncPhase::LoadingCheckpoint { .. }
+                        )
+                    {
+                        self.sync_phase = SyncPhase::OutOfStep {
+                            reason: "A newer project update is ready — click Load Update to get back in step.".into(),
+                        };
+                        self.view.lock().unwrap().sync_phase = self.sync_phase.clone();
+                    }
+                    self.maybe_auto_load_ready_checkpoint();
                 }
                 (self.repaint)();
             }
@@ -855,6 +945,14 @@ impl SessionRuntime {
                 bundled_samples,
                 payload,
             } => {
+                // Defensive guard: never queue or auto-load a losing simultaneous fork.
+                if is_fork {
+                    self.view.lock().unwrap().push_log(
+                        "Ignored diverged simultaneous checkpoint to prevent project swap.",
+                    );
+                    (self.repaint)();
+                    return;
+                }
                 let plugins_snap = self.installed_plugins.lock().unwrap().clone();
                 let ok = handle_incoming_checkpoint(
                     &self.view,
@@ -866,7 +964,7 @@ impl SessionRuntime {
                     checkpoint_rev,
                     author,
                     base_hash,
-                    is_fork,
+                    false,
                     new_hash,
                     uncompressed_size,
                     summary.clone(),
@@ -970,6 +1068,9 @@ impl SessionRuntime {
                 self.local_offered_chunks.clear();
                 self.last_synced_notes.clear();
                 self.last_shared_flp_hash = None;
+                self.last_head_checkpoint_hash = None;
+                self.pending_commit_hash = None;
+                self.suppress_auto_load_until_manual = false;
                 self.last_seen_flp_mtime = None;
                 self.pending_flp_probe = None;
                 if let Some(target) = &self.reconnect_target
@@ -1164,6 +1265,8 @@ impl SessionRuntime {
                 let init_ops = client.initial_ops.clone();
                 let init_notes = client.initial_notes.clone();
                 self.last_head_checkpoint_hash = client.initial_head_checkpoint_hash;
+                self.pending_commit_hash = None;
+                self.suppress_auto_load_until_manual = false;
                 self.session_generation = client.initial_project_generation;
                 self.local_generation = client.initial_project_generation;
                 self.session_topology = client.initial_topology;

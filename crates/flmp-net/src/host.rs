@@ -165,6 +165,15 @@ pub enum HostEvent {
         bundled_samples: Vec<BundledSampleRef>,
         payload: Vec<u8>,
     },
+    /// A simultaneous save lost the first-writer-wins race against the authoritative session head.
+    /// Never broadcast to other peers so two simultaneous saves cannot swap projects between users.
+    CheckpointRejected {
+        author: PeerId,
+        rejected_hash: [u8; 32],
+        summary: String,
+        head_checkpoint_hash: Option<[u8; 32]>,
+        project_generation: u64,
+    },
     AssetAvailable {
         owner: PeerId,
         offer: AssetOffer,
@@ -862,43 +871,56 @@ async fn run_host_actor(
                         payload,
                     } => {
                         if engine.baton_holder() == Some(host_id) || engine.baton_holder().is_none() {
-                            if let Some(j) = &mut journal {
-                                let _ = j.truncate();
+                            // Strict first-writer-wins CAS: never overwrite a newer already-accepted
+                            // session head if the host saved simultaneously from an older revision.
+                            let is_fork = engine.record_checkpoint(new_hash, parent_hash, false);
+                            if is_fork {
+                                warn!("rejected stale host checkpoint commit to prevent simultaneous-save swap");
+                                let _ = evt_tx.send(HostEvent::CheckpointRejected {
+                                    author: host_id,
+                                    rejected_hash: new_hash,
+                                    summary: sanitize_display_name(&summary, 128),
+                                    head_checkpoint_hash: engine.head_checkpoint_hash(),
+                                    project_generation: engine.project_generation(),
+                                });
+                            } else {
+                                if let Some(j) = &mut journal {
+                                    let _ = j.truncate();
+                                }
+                                let proj_gen = engine.project_generation();
+                                let topo = engine.topology();
+                                let bulk = BulkStreamMsg::CheckpointDelta {
+                                    checkpoint_rev,
+                                    author: host_id,
+                                    base_hash,
+                                    new_hash,
+                                    uncompressed_size,
+                                    summary,
+                                    required_plugins,
+                                    payload,
+                                    parent_hash,
+                                    mirror_rev,
+                                    is_fork: false,
+                                    bundled_samples,
+                                };
+                                if base_hash.is_none() {
+                                    starter_checkpoint = Some(bulk.clone());
+                                }
+                                spawn_broadcast_bulk(&peers, None, bulk);
+                                let gen_msg = HostMsg::GenerationChanged {
+                                    project_generation: proj_gen,
+                                    head_checkpoint_hash: engine.head_checkpoint_hash(),
+                                    topology: topo,
+                                };
+                                for p in peers.values() {
+                                    p.send_bounded(gen_msg.clone());
+                                }
+                                let _ = evt_tx.send(HostEvent::GenerationChanged {
+                                    project_generation: proj_gen,
+                                    head_checkpoint_hash: engine.head_checkpoint_hash(),
+                                    topology: topo,
+                                });
                             }
-                            let is_fork = engine.record_checkpoint(new_hash, parent_hash, true);
-                            let proj_gen = engine.project_generation();
-                            let topo = engine.topology();
-                            let bulk = BulkStreamMsg::CheckpointDelta {
-                                checkpoint_rev,
-                                author: host_id,
-                                base_hash,
-                                new_hash,
-                                uncompressed_size,
-                                summary,
-                                required_plugins,
-                                payload,
-                                parent_hash,
-                                mirror_rev,
-                                is_fork,
-                                bundled_samples,
-                            };
-                            if base_hash.is_none() {
-                                starter_checkpoint = Some(bulk.clone());
-                            }
-                            spawn_broadcast_bulk(&peers, None, bulk);
-                            let gen_msg = HostMsg::GenerationChanged {
-                                project_generation: proj_gen,
-                                head_checkpoint_hash: engine.head_checkpoint_hash(),
-                                topology: topo,
-                            };
-                            for p in peers.values() {
-                                p.send_bounded(gen_msg.clone());
-                            }
-                            let _ = evt_tx.send(HostEvent::GenerationChanged {
-                                project_generation: proj_gen,
-                                head_checkpoint_hash: engine.head_checkpoint_hash(),
-                                topology: topo,
-                            });
                             // Automatically release structural baton once host publishes save.
                             if engine.release_baton(host_id) {
                                 let _ = evt_tx.send(HostEvent::BatonChanged(None));
@@ -926,25 +948,26 @@ async fn run_host_actor(
                     } => {
                         let is_fork = engine.record_checkpoint(new_hash, parent_hash, promote_head);
                         let clean_summary = sanitize_display_name(&summary, 128);
-                        let fwd = BulkStreamMsg::CheckpointDelta {
-                            checkpoint_rev,
-                            author,
-                            base_hash,
-                            new_hash,
-                            uncompressed_size,
-                            summary: clean_summary,
-                            required_plugins,
-                            payload,
-                            parent_hash,
-                            mirror_rev,
-                            is_fork,
-                            bundled_samples,
-                        };
-                        if base_hash.is_none() && (promote_head || !is_fork) {
-                            starter_checkpoint = Some(fwd.clone());
-                        }
-                        spawn_broadcast_bulk(&peers, Some(author), fwd);
-                        if promote_head || !is_fork {
+                        let accepted = promote_head || !is_fork;
+                        if accepted {
+                            let fwd = BulkStreamMsg::CheckpointDelta {
+                                checkpoint_rev,
+                                author,
+                                base_hash,
+                                new_hash,
+                                uncompressed_size,
+                                summary: clean_summary,
+                                required_plugins,
+                                payload,
+                                parent_hash,
+                                mirror_rev,
+                                is_fork: false,
+                                bundled_samples,
+                            };
+                            if base_hash.is_none() {
+                                starter_checkpoint = Some(fwd.clone());
+                            }
+                            spawn_broadcast_bulk(&peers, Some(author), fwd);
                             let proj_gen = engine.project_generation();
                             let topo = engine.topology();
                             let gen_msg = HostMsg::GenerationChanged {
@@ -959,6 +982,24 @@ async fn run_host_actor(
                                 project_generation: proj_gen,
                                 head_checkpoint_hash: engine.head_checkpoint_hash(),
                                 topology: topo,
+                            });
+                        } else {
+                            // Never relay a losing simultaneous fork to other peers — that would
+                            // cause user A to load user B's save while user B loads user A's save!
+                            warn!(%author, "dropped diverged simultaneous checkpoint to prevent project swap");
+                            if let Some(p) = peers.get(&author) {
+                                p.send_bounded(HostMsg::GenerationChanged {
+                                    project_generation: engine.project_generation(),
+                                    head_checkpoint_hash: engine.head_checkpoint_hash(),
+                                    topology: engine.topology(),
+                                });
+                            }
+                            let _ = evt_tx.send(HostEvent::CheckpointRejected {
+                                author,
+                                rejected_hash: new_hash,
+                                summary: clean_summary,
+                                head_checkpoint_hash: engine.head_checkpoint_hash(),
+                                project_generation: engine.project_generation(),
                             });
                         }
                         if engine.release_baton(author) {
@@ -1223,15 +1264,42 @@ async fn run_host_actor(
                                 // Do NOT mutate `engine.head_checkpoint_hash` or broadcast to other peers
                                 // until the host daemon reconstructs and BLAKE3-verifies the `.flp`
                                 // and sends `HostCommand::ConfirmRemoteCheckpoint`.
+                                // If `parent_hash` already diverges from the authoritative head (a
+                                // simultaneous save that lost the race), drop it immediately here so
+                                // neither the host nor any peer can ever swap onto the losing branch.
                                 let is_fork = engine.is_checkpoint_fork(new_hash, parent_hash);
                                 let clean_summary = sanitize_display_name(&summary, 128);
+                                if is_fork {
+                                    warn!(%peer, "rejected simultaneous diverged checkpoint delta");
+                                    if let Some(p) = peers.get(&peer) {
+                                        p.send_bounded(HostMsg::GenerationChanged {
+                                            project_generation: engine.project_generation(),
+                                            head_checkpoint_hash: engine.head_checkpoint_hash(),
+                                            topology: engine.topology(),
+                                        });
+                                    }
+                                    if engine.release_baton(peer) {
+                                        let _ = evt_tx.send(HostEvent::BatonChanged(None));
+                                        for p in peers.values() {
+                                            p.send_bounded(HostMsg::BatonChanged { holder: None });
+                                        }
+                                    }
+                                    let _ = evt_tx.send(HostEvent::CheckpointRejected {
+                                        author: peer,
+                                        rejected_hash: new_hash,
+                                        summary: clean_summary,
+                                        head_checkpoint_hash: engine.head_checkpoint_hash(),
+                                        project_generation: engine.project_generation(),
+                                    });
+                                    continue;
+                                }
                                 let _ = evt_tx.send(HostEvent::CheckpointReceived {
                                     checkpoint_rev,
                                     author: peer,
                                     base_hash,
                                     parent_hash,
                                     mirror_rev,
-                                    is_fork,
+                                    is_fork: false,
                                     new_hash,
                                     uncompressed_size,
                                     summary: clean_summary,

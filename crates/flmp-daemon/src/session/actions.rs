@@ -447,6 +447,9 @@ impl SessionRuntime {
                 self.local_offered_chunks.clear();
                 self.last_synced_notes.clear();
                 self.last_shared_flp_hash = None;
+                self.last_head_checkpoint_hash = None;
+                self.pending_commit_hash = None;
+                self.suppress_auto_load_until_manual = false;
                 self.last_seen_flp_mtime = None;
                 self.pending_flp_probe = None;
                 restore_ambient_live_bridge(
@@ -902,6 +905,8 @@ impl SessionRuntime {
                 self.last_synced_notes.clear();
                 self.last_shared_flp_hash = None;
                 self.last_head_checkpoint_hash = None;
+                self.pending_commit_hash = None;
+                self.suppress_auto_load_until_manual = false;
                 self.last_approved_inspection = None;
                 self.last_seen_flp_mtime = None;
                 self.pending_flp_probe = None;
@@ -987,6 +992,7 @@ impl SessionRuntime {
                         self.next_ckpt_rev += 1;
                         self.last_shared_flp_hash = Some(delta.new_hash);
                         self.last_head_checkpoint_hash = Some(delta.new_hash);
+                        self.pending_commit_hash = Some(delta.new_hash);
                         self.last_seen_flp_mtime = file_mtime(flp).map(|t| (flp.clone(), t));
                         let _ = host.cmd_tx.send(HostCommand::CommitCheckpoint {
                             checkpoint_rev: delta.checkpoint_rev,
@@ -1190,6 +1196,9 @@ impl SessionRuntime {
         self.next_ckpt_rev = 1;
         self.last_synced_notes.clear();
         self.last_shared_flp_hash = None;
+        self.last_head_checkpoint_hash = None;
+        self.pending_commit_hash = None;
+        self.suppress_auto_load_until_manual = false;
         self.last_seen_flp_mtime = None;
 
         if !mock_fl && !are_scripts_installed(None) {
@@ -1326,8 +1335,39 @@ impl SessionRuntime {
             }
         }
 
+        // Never upload a stale local save when a newer authoritative session head is already
+        // waiting on this machine — otherwise two simultaneous/unsynced saves would fight or swap.
+        let is_chaining_own_pending = self.pending_commit_hash.is_some()
+            && self.pending_commit_hash == self.last_shared_flp_hash;
+        let behind_known_head = self.last_head_checkpoint_hash.is_some_and(|head| {
+            self.last_shared_flp_hash != Some(head) && !is_chaining_own_pending
+        });
+        if behind_known_head {
+            self.last_seen_flp_mtime = file_mtime(&flp_path).map(|t| (flp_path.clone(), t));
+            self.pending_flp_probe = None;
+            {
+                let mut v = self.view.lock().unwrap();
+                v.status_banner = Some(
+                    "A collaborator already saved a newer beat — load their update first so neither computer swaps projects (your local save is still safely on disk).".into(),
+                );
+                v.push_log(
+                    "Held local save from uploading because a newer session beat is waiting to load.",
+                );
+            }
+            if let Some(b) = &self.bridge {
+                b.show_hint(
+                    "FLMP: Load the incoming update first before sharing changes (your save is safe on disk)",
+                );
+            }
+            (self.repaint)();
+            return;
+        }
+
         let cur_mirror_rev = self.view.lock().unwrap().rev;
-        let parent_hash = self.last_head_checkpoint_hash;
+        // Always report the actual on-disk ancestor (`last_shared_flp_hash`), NEVER the
+        // network-announced head (`last_head_checkpoint_hash`), so simultaneous saves are
+        // detected with 100% accuracy by the host's first-writer-wins CAS.
+        let parent_hash = self.last_shared_flp_hash;
         match self
             .ckpt_store
             .commit_local_flp_portable(&flp_path, self.next_ckpt_rev, &summary)
@@ -1335,7 +1375,7 @@ impl SessionRuntime {
             Ok(delta) => {
                 self.next_ckpt_rev += 1;
                 self.last_shared_flp_hash = Some(delta.new_hash);
-                self.last_head_checkpoint_hash = Some(delta.new_hash);
+                self.pending_commit_hash = Some(delta.new_hash);
                 if insp.is_some() {
                     self.last_approved_inspection = insp;
                 }
@@ -1558,6 +1598,8 @@ impl SessionRuntime {
                         self.last_synced_notes.clear();
                         self.last_shared_flp_hash = Some(approved_hash);
                         self.last_head_checkpoint_hash = Some(approved_hash);
+                        self.pending_commit_hash = None;
+                        self.suppress_auto_load_until_manual = false;
                         if let Ok(insp) = inspect_flp_file(&saved) {
                             self.last_approved_inspection = Some(insp);
                         }

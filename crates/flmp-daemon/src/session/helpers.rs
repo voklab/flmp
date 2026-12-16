@@ -170,25 +170,75 @@ pub(super) fn refresh_local_status(
     daemon_port: &str,
     fl_port: &str,
     #[cfg_attr(windows, allow(unused_variables))] live_bridge_active: bool,
-) {
+) -> bool {
     let st = loopback_status(daemon_port, fl_port).ok();
     let scripts_ok = are_scripts_installed(None);
     let fl_running = is_fl_studio_running();
     let mut v = view.lock().unwrap();
+    let mut changed = false;
     if let Some(s) = st {
-        v.transport_available = s.transport_available;
-        #[cfg(windows)]
-        {
-            v.loopback_ready = scripts_ok && s.daemon_port_exists && s.fl_port_exists;
+        if v.transport_available != s.transport_available {
+            v.transport_available = s.transport_available;
+            changed = true;
         }
+        #[cfg(windows)]
+        let next_loopback = scripts_ok && s.daemon_port_exists && s.fl_port_exists;
         #[cfg(not(windows))]
-        {
-            v.loopback_ready = scripts_ok && (live_bridge_active || s.fl_port_exists);
+        let next_loopback = scripts_ok && (live_bridge_active || s.fl_port_exists);
+        if v.loopback_ready != next_loopback {
+            v.loopback_ready = next_loopback;
+            changed = true;
         }
     }
-    v.fl_running = fl_running;
+    if v.fl_running != fl_running {
+        v.fl_running = fl_running;
+        changed = true;
+    }
     if v.last_journal_path.is_none() {
-        v.last_journal_path = latest_recovery_journal();
+        let latest = latest_recovery_journal();
+        if latest.is_some() {
+            v.last_journal_path = latest;
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(super) fn clear_quarantined_checkpoints(
+    view: &Arc<Mutex<SessionView>>,
+    ckpt_store: &CheckpointStore,
+) {
+    let removed: Vec<_> = {
+        let mut v = view.lock().unwrap();
+        v.quarantined_checkpoints
+            .drain(..)
+            .map(|c| c.quarantined)
+            .collect()
+    };
+    for old_q in removed {
+        ckpt_store.dismiss_quarantined(&old_q);
+    }
+}
+
+pub(super) fn remove_quarantined_by_hash(
+    view: &Arc<Mutex<SessionView>>,
+    ckpt_store: &CheckpointStore,
+    rejected_hash: [u8; 32],
+) {
+    let mut removed = Vec::new();
+    {
+        let mut v = view.lock().unwrap();
+        v.quarantined_checkpoints.retain(|old| {
+            if old.quarantined.hash == rejected_hash {
+                removed.push(old.quarantined.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+    for old_q in removed {
+        ckpt_store.dismiss_quarantined(&old_q);
     }
 }
 
@@ -385,11 +435,12 @@ pub(super) fn handle_incoming_checkpoint(
                 })
                 .unwrap_or_default();
             let author_name = v.peer_name(author);
-            // Deduplicate pending cards strictly by cryptographic `PeerId` (never by display name)
-            // so one collaborator cannot overwrite or spoof another's project card.
+            // There is only one authoritative winning session head at a time: when a new
+            // non-fork checkpoint arrives, clear superseded older pending cards from any author
+            // so a user can never accidentally click an older card and swap backwards.
             let mut removed = Vec::new();
             v.quarantined_checkpoints.retain(|old| {
-                if old.author_id == author {
+                if !is_fork || old.author_id == author {
                     removed.push(old.quarantined.clone());
                     false
                 } else {

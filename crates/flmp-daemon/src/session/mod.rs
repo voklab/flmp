@@ -289,10 +289,12 @@ impl Default for SessionView {
 
 impl SessionView {
     pub fn push_log(&mut self, msg: impl Into<String>) {
+        let text = msg.into();
+        tracing::info!(target: "flmp::session", "{text}");
         if self.logs.len() >= MAX_LOG_LINES {
             self.logs.pop_front();
         }
-        self.logs.push_back(msg.into());
+        self.logs.push_back(text);
     }
 
     pub fn peer_name(&self, id: PeerId) -> String {

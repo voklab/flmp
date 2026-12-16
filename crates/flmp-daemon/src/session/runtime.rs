@@ -43,6 +43,9 @@ pub(super) struct SessionRuntime {
     pub(super) reconnect_due_at: Option<Instant>,
     pub(super) last_shared_flp_hash: Option<[u8; 32]>,
     pub(super) last_head_checkpoint_hash: Option<[u8; 32]>,
+    pub(super) pending_commit_hash: Option<[u8; 32]>,
+    pub(super) suppress_auto_load_until_manual: bool,
+    pub(super) status_tick_count: u64,
     pub(super) last_approved_inspection: Option<FlpInspection>,
     pub(super) last_seen_flp_mtime: Option<(PathBuf, SystemTime)>,
     pub(super) pending_flp_probe: Option<(PathBuf, u64, SystemTime)>,
@@ -163,6 +166,9 @@ pub(super) async fn run_controller_loop(
         reconnect_due_at: None,
         last_shared_flp_hash: None,
         last_head_checkpoint_hash: None,
+        pending_commit_hash: None,
+        suppress_auto_load_until_manual: false,
+        status_tick_count: 0,
         last_approved_inspection: None,
         last_seen_flp_mtime: None,
         pending_flp_probe: None,
@@ -222,15 +228,20 @@ impl SessionRuntime {
                 mock_fl: target.mock_fl,
             });
         }
-        if matches!(self.active_net, ActiveNet::None) && self.reconnect_due_at.is_none() {
+        self.status_tick_count = self.status_tick_count.wrapping_add(1);
+        if matches!(self.active_net, ActiveNet::None)
+            && self.reconnect_due_at.is_none()
+            && self.status_tick_count.is_multiple_of(2)
+        {
             let view_c = self.view.clone();
             let dp = self.daemon_port.clone();
             let fp = self.fl_port.clone();
             let repaint_c = self.repaint.clone();
             let live = self.bridge.is_some() && !self.bridge_is_mock;
             tokio::task::spawn_blocking(move || {
-                refresh_local_status(&view_c, &dp, &fp, live);
-                repaint_c();
+                if refresh_local_status(&view_c, &dp, &fp, live) {
+                    repaint_c();
+                }
             });
         }
     }
@@ -255,6 +266,7 @@ impl SessionRuntime {
         let action = {
             let v = self.view.lock().unwrap();
             let allow_mid_session = v.auto_load_updates
+                && !self.suppress_auto_load_until_manual
                 && v.local_structure_dirty.is_none()
                 && v.pending_notes.is_empty();
             if !is_first_join_inherit && !allow_mid_session {
@@ -267,9 +279,11 @@ impl SessionRuntime {
                 .iter()
                 .rev()
                 .find(|item| {
+                    let matches_head = self.last_head_checkpoint_hash.is_none()
+                        || Some(item.quarantined.hash) == self.last_head_checkpoint_hash;
                     item.inspection_ok
                         && item.all_bundled_samples_ready()
-                        && (is_first_join_inherit || !item.is_fork)
+                        && (is_first_join_inherit || (!item.is_fork && matches_head))
                 })
                 .map(|item| {
                     let dest_path = v.active_project_path.as_ref().map(|linked| {
@@ -305,7 +319,9 @@ impl SessionRuntime {
                 && self.fl_version_supported
                 && !matches!(
                     self.sync_phase,
-                    SyncPhase::AwaitingProjectLoad | SyncPhase::LoadingCheckpoint { .. }
+                    SyncPhase::AwaitingProjectLoad
+                        | SyncPhase::LoadingCheckpoint { .. }
+                        | SyncPhase::OutOfStep { .. }
                 );
             if phase_ok && cooldown_ok {
                 let ready = {
@@ -314,6 +330,7 @@ impl SessionRuntime {
                         && v.can_edit()
                         && v.fl_connected
                         && v.active_project_path.is_some()
+                        && v.quarantined_checkpoints.is_empty()
                         && v.pending_notes.is_empty()
                         && v.active_missing_plugins.is_empty()
                         && v.local_structure_dirty.is_some()

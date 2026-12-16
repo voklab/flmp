@@ -97,8 +97,8 @@ fn apply_liquid_glass_theme(ctx: &egui::Context) {
     style.spacing.button_padding = Vec2::new(11.0, 6.5);
     style.spacing.interact_size.y = 30.0;
 
-    // Non-floating slim scrollbar pushed right of the cards (zero overlap) and calm,
-    // non-springy scroll physics (no aggressive rubber-band overscroll).
+    // Non-floating slim scrollbar pushed right of the cards (zero overlap) and smooth,
+    // non-bouncing scroll physics (zero rubber-band overscroll).
     let mut scroll = egui::style::ScrollStyle::solid();
     scroll.floating = false;
     scroll.bar_width = 5.0;
@@ -106,8 +106,8 @@ fn apply_liquid_glass_theme(ctx: &egui::Context) {
     scroll.bar_outer_margin = 1.0;
     scroll.handle_min_length = 28.0;
     scroll.kinetic.rubber_band = false;
-    scroll.kinetic.decay_time = 0.10;
-    scroll.kinetic.stop_distance = 1.5;
+    scroll.kinetic.decay_time = 0.25;
+    scroll.kinetic.stop_distance = 0.4;
     style.spacing.scroll = scroll;
 
     let mut visuals = egui::Visuals::dark();
@@ -257,9 +257,63 @@ impl FlmpApp {
 const TOAST_DURATION_MS: u64 = 2600;
 
 impl eframe::App for FlmpApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Work around egui 0.38 `WheelState::on_wheel_event` buffering macOS native trackpad
+        // momentum events (`MouseWheelSource::Momentum`, `MouseWheelUnit::Point`) into the
+        // notched-mouse-wheel smoother whenever `delta.length() >= 8.0` after `TouchPhase::End`.
+        // Subdividing large momentum point deltas into `< 7.5pt` chunks preserves the exact total
+        // delta and `Momentum` source while keeping post-release coasting 1:1 smooth at 60-120Hz!
+        let needs_split = raw_input.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                    ..
+                } if delta.length() >= 7.5
+            )
+        });
+        if needs_split {
+            let mut expanded = Vec::with_capacity(raw_input.events.len() + 8);
+            for ev in raw_input.events.drain(..) {
+                if let egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Momentum,
+                    modifiers,
+                } = ev
+                    && delta.length() >= 7.5
+                {
+                    let steps = (delta.length() / 6.0).ceil().clamp(2.0, 32.0) as usize;
+                    let step_delta = delta / (steps as f32);
+                    for _ in 0..steps {
+                        expanded.push(egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: step_delta,
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Momentum,
+                            modifiers,
+                        });
+                    }
+                } else {
+                    expanded.push(ev);
+                }
+            }
+            raw_input.events = expanded;
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snap = self.controller.view.lock().unwrap().clone();
         let now = Instant::now();
+        // Capture scroll activity BEFORE `ScrollArea` consumes `smooth_scroll_delta` so we
+        // stay at full 60-120Hz during trackpad/mousewheel coasting instead of throttling to 30Hz.
+        let is_scrolling = ui
+            .ctx()
+            .input(|i| i.is_scrolling() || i.smooth_scroll_delta != Vec2::ZERO);
 
         if let Some((_, at)) = &self.toast
             && at.elapsed() > Duration::from_millis(TOAST_DURATION_MS)
@@ -453,7 +507,7 @@ impl eframe::App for FlmpApp {
 
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .wheel_scroll_multiplier(Vec2::new(1.0, 0.45))
+                    .wheel_scroll_multiplier(Vec2::new(1.0, 0.85))
                     .show(ui, |ui| {
                         let scroll_w = ui.available_width().min(panel_w);
                         ui.set_max_width(scroll_w);
@@ -500,13 +554,14 @@ impl eframe::App for FlmpApp {
                     });
             });
 
-        // Adaptive frame pacing: full 60-120Hz during transitions/toasts, lightweight 30Hz ambient
-        // breathing while focused, and ultra-quiet 4Hz when unfocused so FL Studio gets 100% DSP CPU.
+        // Adaptive frame pacing: full 60-120Hz during transitions/toasts/scrolling, lightweight 30Hz
+        // ambient breathing while focused, and ultra-quiet 4Hz when unfocused so FL Studio gets 100% DSP CPU.
         let actively_animating = mode_raw < 1.0
             || tab_raw < 1.0
             || banner_raw < 1.0
             || self.toast.is_some()
-            || self.scroll_to_uninstall_frames > 0;
+            || self.scroll_to_uninstall_frames > 0
+            || is_scrolling;
         if actively_animating {
             ui.ctx().request_repaint();
         } else if window_focused {
@@ -640,6 +695,7 @@ impl FlmpApp {
                     | UpdateState::Updating { .. }
                     | UpdateState::Reverting => {}
                 }
+                btn_labels.push("Logs".into());
                 btn_labels.push("Uninstall".into());
             }
         }
@@ -719,6 +775,14 @@ impl FlmpApp {
                     if self.confirming_uninstall {
                         self.scroll_to_uninstall_frames = 2;
                     }
+                }
+                if rtl
+                    && !self.confirming_revert
+                    && ghost_compact_button(ui, "Logs")
+                        .on_hover_text("Open FLMP session debug logs folder")
+                        .clicked()
+                {
+                    crate::log_file::open_logs_folder();
                 }
                 if let Some(rb) = &snap.rollback_info {
                     if self.confirming_revert {
@@ -879,6 +943,14 @@ impl FlmpApp {
                         {
                             self.confirming_revert = true;
                         }
+                if !rtl
+                    && !self.confirming_revert
+                    && ghost_compact_button(ui, "Logs")
+                        .on_hover_text("Open FLMP session debug logs folder")
+                        .clicked()
+                {
+                    crate::log_file::open_logs_folder();
+                }
                 if !rtl
                     && !self.confirming_revert
                     && ghost_compact_button(ui, "Uninstall")
