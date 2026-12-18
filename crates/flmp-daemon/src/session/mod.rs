@@ -84,6 +84,15 @@ impl SyncPhase {
         matches!(self, SyncPhase::Live)
     }
 
+    /// True if a local structural change may be saved and shared automatically in this phase.
+    /// `OutOfStep` must stay allowed: a local structural change is what enters it.
+    pub fn allows_auto_sync(&self) -> bool {
+        !matches!(
+            self,
+            SyncPhase::AwaitingProjectLoad | SyncPhase::LoadingCheckpoint { .. }
+        )
+    }
+
     /// True if live ops on `target` may safely flow in this phase.
     /// When `OutOfStep`, structural-index targets (Channel Rack, Steps, Plugin Params, Mixer FX)
     /// are fenced so mismatched rows (e.g. Zenology vs FL Keys on Row #2) can never overwrite each other!
@@ -270,7 +279,7 @@ impl Default for SessionView {
             active_missing_plugins: Vec::new(),
             share_solo: false,
             auto_sync_enabled: true,
-            auto_load_updates: cfg!(target_os = "macos"),
+            auto_load_updates: true,
             channel_names: HashMap::new(),
             mixer_names: HashMap::new(),
             pattern_names: HashMap::new(),
@@ -604,6 +613,23 @@ mod tests {
         // LoadingCheckpoint MUST suspend ALL live ops until FL Studio confirms PL_LoadOk.
         assert!(!loading.allows_live_target(row2_name));
         assert!(!loading.allows_live_target(tempo));
+    }
+
+    #[test]
+    fn local_structure_change_does_not_block_its_own_auto_sync() {
+        // A local structural change is what enters `OutOfStep`, and it is all auto-sync shares.
+        let after_local_change = SyncPhase::OutOfStep {
+            reason: "Added Sampler".into(),
+        };
+        let loading = SyncPhase::LoadingCheckpoint {
+            expected_generation: 2,
+            expected_hash: [0xAA; 32],
+        };
+
+        assert!(SyncPhase::Live.allows_auto_sync());
+        assert!(after_local_change.allows_auto_sync());
+        assert!(!SyncPhase::AwaitingProjectLoad.allows_auto_sync());
+        assert!(!loading.allows_auto_sync());
     }
 
     #[test]

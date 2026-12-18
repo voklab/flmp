@@ -150,7 +150,7 @@ sequenceDiagram
     H->>H: Auto-bundle new local .wav samples into CAS + compute zstd .flp delta
     H-->>G: Bulk Stream (-100) CAS audio chunks + CheckpointDelta + GenerationChanged
     G->>G: Verify FLhd + BLAKE3 + hold Load button until bundled .wav chunks materialize next to .flp
-    G->>GFL: User clicks "Load Update in FL" -> LoadingCheckpoint -> OnProjectLoad(PL_LoadOk) -> Live
+    G->>GFL: Auto-Load when idle (or user clicks "Load Update in FL") -> LoadingCheckpoint -> OnProjectLoad(PL_LoadOk) -> Live
 ```
 
 ---
@@ -173,7 +173,7 @@ flowchart TD
     subgraph FLPCheck["Project File Safety Gate"]
         QUAR --> MAGIC["Verify FLhd Header + 128 MiB zstd Cap + BLAKE3"]
         MAGIC --> PREFLIGHT["Read-Only Plugin Inspection (Never Probes UNC / SMB / Symlinks)"]
-        PREFLIGHT --> GATE["Explicit User Load + FL 26.2+ Floor + Backup in FLMP_Backups/"]
+        PREFLIGHT --> GATE["Auto-Load When Idle or Explicit User Load + FL 26.2+ Floor + Backup in FLMP_Backups/"]
     end
 
     subgraph AudioCheck["Audio File Safety Gate"]

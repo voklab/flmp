@@ -178,7 +178,7 @@ pub(super) async fn run_controller_loop(
 
     let mut status_tick = tokio::time::interval(Duration::from_secs(3));
     let mut probe_tick = tokio::time::interval(Duration::from_secs(30));
-    let mut flp_watch_tick = tokio::time::interval(Duration::from_millis(1200));
+    let mut flp_watch_tick = tokio::time::interval(Duration::from_millis(400));
 
     loop {
         tokio::select! {
@@ -317,12 +317,7 @@ impl SessionRuntime {
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(6));
             let phase_ok = !matches!(self.active_net, ActiveNet::None)
                 && self.fl_version_supported
-                && !matches!(
-                    self.sync_phase,
-                    SyncPhase::AwaitingProjectLoad
-                        | SyncPhase::LoadingCheckpoint { .. }
-                        | SyncPhase::OutOfStep { .. }
-                );
+                && self.sync_phase.allows_auto_sync();
             if phase_ok && cooldown_ok {
                 let ready = {
                     let v = self.view.lock().unwrap();
