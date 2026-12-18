@@ -182,6 +182,7 @@ _plugin_hot_params = {}  # (idx, slot) -> set(param_idx)
 _note_trigger = None  # dict: {stage, pattern, channel, downs, requested_at}
 _piano_roll_dirty = {}  # (pat, ch) -> last_edit_mono
 _note_sync_suppress_until = 0.0
+_pending_save = None  # FPT_Save / FPT_SaveNew the daemon asked for, held while FL cannot take it
 
 # Live structural topology tracking (detects added/removed plugins, FX slots, samples & Playlist edits)
 _last_topology = None  # (ch_count, fx_count, topo_hash)
@@ -1192,6 +1193,15 @@ def _step_note_trigger(now):
         _note_trigger = None
 
 
+def _run_pending_save():
+    global _pending_save
+    if _pending_save is None or _note_trigger is not None or ui.isInPopupMenu() or _is_recording():
+        return
+    cmd = _pending_save
+    _pending_save = None
+    transport.globalTransport(cmd, 1)
+
+
 def _retransmit_in_flight(now):
     if not _in_flight:
         return
@@ -1219,7 +1229,7 @@ def _retransmit_in_flight(now):
 # ---- FL Studio MIDI Scripting Callbacks ----
 def OnInit():
     global _daemon_connected, _deferred_tempo, _note_sync_suppress_until
-    global _last_rx_seq, _last_rx_reliable_seq, _note_trigger
+    global _last_rx_seq, _last_rx_reliable_seq, _note_trigger, _pending_save
     _cache.clear()
     _echo_suppress.clear()
     _in_flight.clear()
@@ -1229,6 +1239,7 @@ def OnInit():
     _last_rx_seq = 0
     _last_rx_reliable_seq = None
     _note_trigger = None
+    _pending_save = None
     _deferred_tempo = None
     _note_sync_suppress_until = 0.0
     _daemon_connected = False
@@ -1242,7 +1253,7 @@ def OnDeInit():
 
 
 def OnSysEx(event):
-    global _daemon_connected, _last_daemon_rx, _last_rx_seq, _last_rx_reliable_seq, _note_trigger
+    global _daemon_connected, _last_daemon_rx, _last_rx_seq, _last_rx_reliable_seq, _note_trigger, _pending_save
     raw = event.sysex
     if not raw or len(raw) < 15 or bytes(raw[:4]) != SYSEX_HEADER:
         return
@@ -1327,13 +1338,8 @@ def OnSysEx(event):
                 pass
         return
     if msg_type == MSG_TRIGGER_SAVE and len(payload) >= 1:
-        save_new = payload[0] != 0
-        try:
-            if not ui.isInPopupMenu() and not _is_recording():
-                cmd = midi.FPT_SaveNew if save_new else midi.FPT_Save
-                transport.globalTransport(cmd, 1)
-        except Exception:
-            pass
+        _pending_save = midi.FPT_SaveNew if payload[0] != 0 else midi.FPT_Save
+        _run_pending_save()
         return
 
 
@@ -1426,6 +1432,8 @@ def OnRefresh(flags):
 
 
 def OnProjectLoad(status):
+    global _pending_save
+    _pending_save = None
     if not _daemon_connected:
         return
     if status == midi.PL_LoadOk:
@@ -1455,11 +1463,13 @@ def OnProjectLoad(status):
 
 def OnIdle():
     global _daemon_connected, _dirty_steps, _dirty_plugin, _mixer_sweep_cursor, _full_mixer_sweep_needed
+    global _pending_save
     now = time.monotonic()
 
     if _daemon_connected and (now - _last_daemon_rx) > DAEMON_SILENCE_S:
         _daemon_connected = False
         _in_flight.clear()
+        _pending_save = None
         return
     if not _daemon_connected:
         return
@@ -1467,6 +1477,7 @@ def OnIdle():
     # 1. Step note trigger state machine if active.
     if _note_trigger is not None:
         _step_note_trigger(now)
+    _run_pending_save()
 
     global _deferred_tempo
     if _deferred_tempo is not None and not ui.isInPopupMenu():

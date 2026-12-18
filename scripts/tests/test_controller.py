@@ -73,6 +73,7 @@ def install_fl_mocks():
     midi.VER_Major = 0
     midi.VER_Minor = 1
     midi.VER_Release = 2
+    midi.PL_Start = 0
     midi.PL_LoadOk = 100
     midi.PL_LoadError = 101
     midi.CE_New = 0
@@ -669,6 +670,46 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(len(loaded_frames), 1)
         ok_byte, ch_cnt, fx_cnt, _h = struct.unpack_from("<BHHQ", loaded_frames[0], 0)
         self.assertEqual((ok_byte, ch_cnt, fx_cnt), (1, 3, 1))
+
+    def test_save_requested_while_fl_is_busy_runs_once_fl_is_free(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+        save = ("transport", sys.modules["midi"].FPT_Save, 1)
+        trigger_save = ctrl.build_frame(ctrl.MSG_TRIGGER_SAVE, b"\x00", 2, 1, ctrl.FLAG_NEEDS_ACK)
+
+        state["popup_open"] = True
+        ctrl.OnSysEx(FakeEvent(trigger_save))
+        ctrl.OnIdle()
+        self.assertNotIn(save, state["menu_events"])
+
+        state["popup_open"] = False
+        sys.modules["transport"].isRecording = lambda: True
+        ctrl.OnIdle()
+        self.assertNotIn(save, state["menu_events"])
+
+        sys.modules["transport"].isRecording = lambda: False
+        ctrl.OnIdle()
+        ctrl.OnIdle()
+        self.assertEqual(state["menu_events"].count(save), 1)
+
+        state["popup_open"] = True
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_TRIGGER_SAVE, b"\x00", 3, 1, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnProjectLoad(sys.modules["midi"].PL_Start)
+        state["popup_open"] = False
+        ctrl.OnIdle()
+        self.assertEqual(state["menu_events"].count(save), 1, "a held save must not land in a project that is loading")
+
+        # A save that arrives between the note trigger's menu request and its menu keys waits.
+        trig = struct.pack("<IHHB", 7, 1, 0, 2)
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_NOTE_TRIGGER, trig, 4, 1, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnIdle()
+        state["popup_open"] = False
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_TRIGGER_SAVE, b"\x00", 5, 1, ctrl.FLAG_NEEDS_ACK)))
+        self.assertEqual(state["menu_events"].count(save), 1)
+        ctrl._step_note_trigger(ctrl.time.monotonic() + 1.0)
+        ctrl.OnIdle()
+        self.assertEqual(state["menu_events"].count(save), 2)
 
     def test_presence_reports_focused_window_not_ambiguous_form_id(self):
         ctrl, state = install_fl_mocks()
