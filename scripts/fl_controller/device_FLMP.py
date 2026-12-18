@@ -726,9 +726,10 @@ def _focused_window():
 
 def _is_piano_roll_focused():
     try:
-        if hasattr(ui, "getFocused") and ui.getFocused(midi.widPianoRoll):
+        if ui.getFocused(midi.widPianoRoll):
             return True
-        return int(ui.getFocusedFormID()) == midi.widPianoRoll
+        # A focused generator plugin reports its channel index as the form id (3 on channel 3).
+        return int(ui.getFocusedFormID()) == midi.widPianoRoll and not ui.getFocused(midi.widPluginGenerator)
     except Exception:
         return False
 
@@ -1176,9 +1177,7 @@ def _step_note_trigger(now):
         if now - _note_trigger.get("menu_opened_at", now) < 0.05:
             return
         try:
-            if not ui.isInPopupMenu() or not (
-                ui.getFocusedFormID() == midi.widPianoRoll or ui.getFocused(midi.widPianoRoll)
-            ):
+            if not ui.isInPopupMenu() or not _is_piano_roll_focused():
                 # Menu did not open (e.g. FL is unfocused); abort safely without sending keys!
                 _note_trigger = None
                 return

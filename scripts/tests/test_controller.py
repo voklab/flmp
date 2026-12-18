@@ -615,6 +615,30 @@ class ControllerTests(unittest.TestCase):
         ctrl._step_note_trigger(ctrl.time.monotonic() + 1.0)
         self.assertNotIn(("enter",), state["menu_events"])
 
+    def test_note_trigger_sends_menu_keys_only_when_the_piano_roll_has_focus(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+        midi = sys.modules["midi"]
+        trig = struct.pack("<IHHB", 7, 1, 0, 2)
+
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_NOTE_TRIGGER, trig, 2, 1, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnIdle()
+        ctrl._step_note_trigger(ctrl.time.monotonic() + 1.0)
+        self.assertEqual(state["menu_events"].count(("enter",)), 1)
+
+        # The Piano Roll did not take focus: a generator plugin window has it, and FL reports
+        # that window's channel index as the form id, which is widPianoRoll (3) on channel 3.
+        state["popup_open"] = False
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_NOTE_TRIGGER, trig, 3, 1, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnIdle()
+        sys.modules["ui"].getFocused = lambda wid: wid == midi.widPluginGenerator
+        sys.modules["ui"].getFocusedFormID = lambda: 3
+        ctrl._step_note_trigger(ctrl.time.monotonic() + 1.0)
+        self.assertEqual(state["menu_events"].count(("enter",)), 1)
+        self.assertIsNone(ctrl._note_trigger)
+        self.assertFalse(ctrl._is_piano_roll_focused())
+
     def test_mixer_eq_arm_and_fx_slots_roundtrip(self):
         ctrl, state = install_fl_mocks()
         ctrl.OnInit()
