@@ -636,10 +636,10 @@ def _steps_per_beat():
     return 4
 
 
-def _pattern_count():
+def _pattern_max():
     try:
-        if hasattr(patterns, "patternCount"):
-            return int(patterns.patternCount())
+        if hasattr(patterns, "patternMax"):
+            return int(patterns.patternMax())
     except Exception:
         pass
     return 999
@@ -1154,7 +1154,8 @@ def _step_note_trigger(now):
             pat = _note_trigger["pattern"]
             ch = _note_trigger["channel"]
             # Safety gate: never open Piano Roll or trigger clearNotes() if target channel/pattern doesn't exist.
-            if ch < 0 or ch >= _channel_count() or pat <= 0 or pat > _pattern_count():
+            # patterns.patternCount() counts only modified patterns, so it cannot bound the pattern number.
+            if ch < 0 or ch >= _channel_count() or pat <= 0 or pat > _pattern_max():
                 _note_trigger = None
                 return
             if int(patterns.patternNumber()) != pat:

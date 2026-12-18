@@ -265,6 +265,7 @@ def install_fl_mocks():
     patterns = types.ModuleType("patterns")
     patterns.patternNumber = lambda: state["pattern"]
     patterns.patternCount = lambda: 4
+    patterns.patternMax = lambda: 999
     patterns.jumpToPattern = lambda p: state.__setitem__("pattern", p)
     patterns.getPatternLength = lambda p: state["pattern_beats"].get(p, 4)
     patterns.setPatternName = lambda p, s: None
@@ -549,6 +550,13 @@ class ControllerTests(unittest.TestCase):
         ctrl.OnIdle()
         self.assertEqual(state["menu_events"], [])
         self.assertIsNone(ctrl._note_trigger)
+
+        # FL counts only modified patterns, so an empty project reports 0 while pattern 1 is usable.
+        sys.modules["patterns"].patternCount = lambda: 0
+        trig = struct.pack("<IHHB", 8, 1, 0, 2)
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_NOTE_TRIGGER, trig, 3, 1, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnIdle()
+        self.assertIn(("transport", sys.modules["midi"].FPT_Menu, 1), state["menu_events"])
 
         # Reliable sequence replay 10 -> 11 -> 10 must NOT revert fader from 0.75 back to 0.25!
         p10 = bytes((1,)) + ctrl.encode_op((ctrl.TAG_MIXER_VOL, 1, 0, 0), 0.25, True)
