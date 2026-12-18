@@ -319,16 +319,7 @@ impl SessionRuntime {
                 && self.fl_version_supported
                 && self.sync_phase.allows_auto_sync();
             if phase_ok && cooldown_ok {
-                let ready = {
-                    let v = self.view.lock().unwrap();
-                    v.auto_sync_enabled
-                        && v.can_edit()
-                        && v.fl_connected
-                        && v.active_project_path.is_some()
-                        && v.quarantined_checkpoints.is_empty()
-                        && v.pending_notes.is_empty()
-                        && v.local_structure_dirty.is_some()
-                };
+                let ready = self.view.lock().unwrap().auto_sync_ready();
                 if ready {
                     if is_mouse_button_down() {
                         // Wait until the user finishes dragging before triggering save.

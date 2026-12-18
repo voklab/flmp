@@ -317,6 +317,17 @@ impl SessionView {
     pub fn can_edit(&self) -> bool {
         self.my_role.is_some_and(Role::can_edit)
     }
+
+    /// True if a due auto-sync may save the local structural change now.
+    fn auto_sync_ready(&self) -> bool {
+        self.auto_sync_enabled
+            && self.can_edit()
+            && self.fl_connected
+            && self.active_project_path.is_some()
+            && self.quarantined_checkpoints.is_empty()
+            && self.pending_notes.is_empty()
+            && self.local_structure_dirty.is_some()
+    }
 }
 
 pub enum UiAction {
