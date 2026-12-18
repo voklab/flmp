@@ -327,7 +327,6 @@ impl SessionRuntime {
                         && v.active_project_path.is_some()
                         && v.quarantined_checkpoints.is_empty()
                         && v.pending_notes.is_empty()
-                        && v.active_missing_plugins.is_empty()
                         && v.local_structure_dirty.is_some()
                 };
                 if ready {

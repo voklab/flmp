@@ -212,7 +212,6 @@ impl FlmpApp {
             tinted_glass_card(ui, ACCENT_EMERALD, |ui| {
                 let will_auto_sync = snap.auto_sync_enabled
                     && snap.active_project_path.is_some()
-                    && snap.active_missing_plugins.is_empty()
                     && snap.pending_notes.is_empty();
                 section_heading(
                     ui,
@@ -234,18 +233,6 @@ impl FlmpApp {
                     )
                 };
                 wrapped_label(ui, RichText::new(body).size(12.0).color(TEXT_SECONDARY));
-                if !snap.active_missing_plugins.is_empty() {
-                    ui.add_space(4.0);
-                    wrapped_label(
-                        ui,
-                        RichText::new(format!(
-                            "Auto-sync paused: this computer is missing {}. Have the plugin owner save structural changes so their preset isn't lost.",
-                            snap.active_missing_plugins.join(", ")
-                        ))
-                        .size(11.5)
-                        .color(DOT_AMBER),
-                    );
-                }
                 ui.add_space(8.0);
                 let can_sync = snap.pending_notes.is_empty() && snap.fl_connected;
                 let btn_lbl = if will_auto_sync {
@@ -342,13 +329,13 @@ impl FlmpApp {
             });
         }
 
-        if !snap.active_missing_plugins.is_empty() && snap.local_structure_dirty.is_none() {
+        if !snap.active_missing_plugins.is_empty() {
             ui.add_space(10.0);
             inset_row(ui, |ui| {
                 wrapped_label(
                     ui,
                     RichText::new(format!(
-                        "Missing on this computer: {} — let the plugin owner save structural changes so their presets stay intact.",
+                        "Not detected on this computer: {} — playback may sound different here. Sync continues.",
                         snap.active_missing_plugins.join(", ")
                     ))
                     .size(11.5)
@@ -800,7 +787,7 @@ impl FlmpApp {
                     };
                     if ghost_compact_button(ui, auto_sync_lbl)
                         .on_hover_text(
-                            "Automatically saves & shares ~3 seconds after you add a plugin, Mixer FX, sample, or Playlist clip",
+                            "Automatically saves & shares ~3 seconds after you add a plugin, Mixer FX, or sample",
                         )
                         .clicked()
                     {
