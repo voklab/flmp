@@ -559,6 +559,15 @@ class ControllerTests(unittest.TestCase):
         ctrl.OnIdle()
         self.assertIn(("transport", sys.modules["midi"].FPT_Menu, 1), state["menu_events"])
 
+        # A pattern number FL Studio cannot hold never reaches the menu.
+        state["menu_events"].clear()
+        state["popup_open"] = False
+        ctrl._note_trigger = None
+        trig = struct.pack("<IHHB", 9, 1000, 0, 2)
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_NOTE_TRIGGER, trig, 4, 1, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnIdle()
+        self.assertEqual(state["menu_events"], [])
+
         # Reliable sequence replay 10 -> 11 -> 10 must NOT revert fader from 0.75 back to 0.25!
         p10 = bytes((1,)) + ctrl.encode_op((ctrl.TAG_MIXER_VOL, 1, 0, 0), 0.25, True)
         p11 = bytes((1,)) + ctrl.encode_op((ctrl.TAG_MIXER_VOL, 1, 0, 0), 0.75, True)
@@ -572,6 +581,39 @@ class ControllerTests(unittest.TestCase):
         p1 = bytes((1,)) + ctrl.encode_op((ctrl.TAG_MIXER_VOL, 1, 0, 0), 0.33, True)
         ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_OP_BATCH, p1, 11, 0, ctrl.FLAG_NEEDS_ACK)))
         self.assertAlmostEqual(state["mixer_vol"][1], 0.33, places=5)
+
+    def test_note_trigger_is_dropped_when_its_target_is_no_longer_in_front(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+        midi = sys.modules["midi"]
+        trig = struct.pack("<IHHB", 7, 5, 0, 2)
+
+        # Queued behind a popup, then another project loads: the trigger must not reach it.
+        state["popup_open"] = True
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_NOTE_TRIGGER, trig, 2, 1, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnIdle()
+        ctrl.OnProjectLoad(midi.PL_Start)
+        state["popup_open"] = False
+        ctrl.OnIdle()
+        self.assertEqual(state["menu_events"], [])
+
+        # The menu is open, but the pattern in front changed before the keys go out.
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_NOTE_TRIGGER, trig, 3, 1, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnIdle()
+        self.assertEqual(state["pattern"], 5)
+        state["pattern"] = 2
+        ctrl._step_note_trigger(ctrl.time.monotonic() + 1.0)
+        self.assertNotIn(("enter",), state["menu_events"])
+        self.assertIsNone(ctrl._note_trigger)
+
+        # Same for the selected channel.
+        state["popup_open"] = False
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_NOTE_TRIGGER, trig, 4, 1, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnIdle()
+        state["selected_channel"] = 1
+        ctrl._step_note_trigger(ctrl.time.monotonic() + 1.0)
+        self.assertNotIn(("enter",), state["menu_events"])
 
     def test_mixer_eq_arm_and_fx_slots_roundtrip(self):
         ctrl, state = install_fl_mocks()

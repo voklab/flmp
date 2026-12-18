@@ -1182,6 +1182,9 @@ def _step_note_trigger(now):
                 # Menu did not open (e.g. FL is unfocused); abort safely without sending keys!
                 _note_trigger = None
                 return
+            if int(patterns.patternNumber()) != _note_trigger["pattern"] or _selected_channel() != _note_trigger["channel"]:
+                _note_trigger = None
+                return
             ui.right()
             ui.down()
             ui.right()
@@ -1432,8 +1435,9 @@ def OnRefresh(flags):
 
 
 def OnProjectLoad(status):
-    global _pending_save
+    global _pending_save, _note_trigger
     _pending_save = None
+    _note_trigger = None
     if not _daemon_connected:
         return
     if status == midi.PL_LoadOk:
@@ -1463,13 +1467,14 @@ def OnProjectLoad(status):
 
 def OnIdle():
     global _daemon_connected, _dirty_steps, _dirty_plugin, _mixer_sweep_cursor, _full_mixer_sweep_needed
-    global _pending_save
+    global _pending_save, _note_trigger
     now = time.monotonic()
 
     if _daemon_connected and (now - _last_daemon_rx) > DAEMON_SILENCE_S:
         _daemon_connected = False
         _in_flight.clear()
         _pending_save = None
+        _note_trigger = None
         return
     if not _daemon_connected:
         return
