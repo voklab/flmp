@@ -237,7 +237,7 @@ To prevent silent cross-plugin overwrites (e.g., two collaborators adding differ
 ### Known Tradeoffs & Platform Limits (Honest Boundaries)
 
 - **FL Studio official API limits (structural edits):** FL Studio's official MIDI Controller API does not expose functions to instantiate/delete generators or Mixer FX, load `.wav` files into Sampler/Playlist, or read a sampler's disk path live. FLMP never uses undocumented/private APIs or binary `.flp` mutation; instead, it detects structural edits via `OnDirtyChannel` / topology fingerprinting, auto-bundles new local `.wav` samples from the saved `.flp`, and delivers verified 1-click `.flp` reloads.
-- **Piano Roll sync tradeoff:** Because FL Studio exposes Piano Roll notes exclusively to `flpianoroll` menu scripts, Tier-2 note sync invokes `(FLMP notes).pyscript` via FL Studio's Tools -> Scripts menu automation (configurable menu offset, waits until FL is focused and idle, switches to the target pattern/channel, and uses last-writer-wins per `(pattern, channel)`).
+- **Piano Roll sync tradeoff:** Because FL Studio exposes Piano Roll notes exclusively to `flpianoroll` menu scripts, Tier-2 note sync invokes `(FLMP notes).pyscript` via FL Studio's Tools -> Scripts menu automation (a fixed key sequence that cannot read which entry is highlighted, so two identical copies of the script are installed next to each other to cover the one-entry shift before any script has run in a fresh FL Studio; waits until FL is focused and idle, switches to the target pattern/channel, and uses last-writer-wins per `(pattern, channel)`).
 - **Rate limits & bounded queues:** All network-facing queues on both Host (`PEER_OUTBOUND_QUEUE_CAP = 512`, `PEER_INBOUND_QUEUE_CAP = 2048`) and Client (`1024` stream / `256` datagram / `64` bulk / `512` outbound) are bounded, and the host enforces per-peer rate limits across snapshots (`1 / 2 s`), live op batches (`60 / s`, `512 ops / s`), Piano Roll notes (`10 / s`), asset offers (`30 / s`), chunk requests (`400 / s`), control messages (`20 / s`), and datagrams (`120 / s`). Local in-process UI/controller channels remain unbounded for responsiveness.
 - **Release signing:** Community GitHub Releases binaries are currently **unsigned** (macOS ad-hoc signed, Windows unsigned) with SHA-256 checksums published on the release page until Apple Developer ID and Windows Authenticode certificates are provisioned.
 
@@ -318,6 +318,7 @@ FLMP stores all state locally on the user's machine:
 - **Installed FL Studio scripts:**
   - `Documents/Image-Line/FL Studio/Settings/Hardware/FLMP/device_FLMP.py`
   - `Documents/Image-Line/FL Studio/Settings/Piano roll scripts/(FLMP notes).pyscript`
+  - `Documents/Image-Line/FL Studio/Settings/Piano roll scripts/(FLMP notes) 2.pyscript` (identical copy)
 
 ---
 

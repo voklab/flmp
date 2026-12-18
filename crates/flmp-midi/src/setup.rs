@@ -12,6 +12,9 @@ pub const CONTROLLER_SCRIPT_TEMPLATE: &str =
     include_str!("../../../scripts/fl_controller/device_FLMP.py");
 pub const PIANOROLL_SCRIPT_SOURCE: &str =
     include_str!("../../../scripts/fl_pianoroll/(FLMP notes).pyscript");
+/// Until a Piano Roll script has run since FL Studio started, the controller's menu keys land
+/// one entry lower. Two identical neighbours make both landing spots run the note script.
+pub const PIANOROLL_SCRIPT_FILES: [&str; 2] = ["(FLMP notes).pyscript", "(FLMP notes) 2.pyscript"];
 
 #[derive(Debug, Clone)]
 pub struct SetupReport {
@@ -765,13 +768,15 @@ pub fn are_scripts_up_to_date(settings_override: Option<&Path>, fl_port: &str) -
         .join("Hardware")
         .join(SCRIPT_FOLDER_NAME)
         .join("device_FLMP.py");
-    let pr_path = piano_roll_scripts_dir(&settings_dir).join("(FLMP notes).pyscript");
+    let pr_dir = piano_roll_scripts_dir(&settings_dir);
     std::fs::read_to_string(ctrl_path)
         .ok()
         .is_some_and(|s| s == render_controller_script(fl_port))
-        && std::fs::read_to_string(pr_path)
-            .ok()
-            .is_some_and(|s| s == PIANOROLL_SCRIPT_SOURCE)
+        && PIANOROLL_SCRIPT_FILES.iter().all(|name| {
+            std::fs::read_to_string(pr_dir.join(name))
+                .ok()
+                .is_some_and(|s| s == PIANOROLL_SCRIPT_SOURCE)
+        })
 }
 
 /// Best-effort read-only inspection of the locally installed FL Studio version when FL isn't
@@ -859,9 +864,9 @@ pub fn are_scripts_installed(settings_override: Option<&Path>) -> bool {
         .join(SCRIPT_FOLDER_NAME)
         .join("device_FLMP.py")
         .exists()
-        && piano_roll_scripts_dir(&settings_dir)
-            .join("(FLMP notes).pyscript")
-            .exists()
+        && PIANOROLL_SCRIPT_FILES
+            .iter()
+            .all(|name| piano_roll_scripts_dir(&settings_dir).join(name).exists())
 }
 
 /// Check if FL Studio is currently running (`FL64.exe` on Windows, `OsxFL` on macOS).
@@ -1011,8 +1016,10 @@ pub fn install_and_provision(
     // 2. Install piano roll note script
     let pr_dir = piano_roll_scripts_dir(&settings_dir);
     std::fs::create_dir_all(&pr_dir)?;
-    let pianoroll_script_path = pr_dir.join("(FLMP notes).pyscript");
-    std::fs::write(&pianoroll_script_path, PIANOROLL_SCRIPT_SOURCE)?;
+    for name in PIANOROLL_SCRIPT_FILES {
+        std::fs::write(pr_dir.join(name), PIANOROLL_SCRIPT_SOURCE)?;
+    }
+    let pianoroll_script_path = pr_dir.join(PIANOROLL_SCRIPT_FILES[0]);
 
     // 3. Provision virtual MIDI loopback pair
     let loopback = ensure_loopback(daemon_port, fl_port)?;
@@ -1071,9 +1078,11 @@ pub fn teardown(
         if hw_dir.exists() {
             let _ = std::fs::remove_dir_all(&hw_dir);
         }
-        let pr_script = piano_roll_scripts_dir(&settings_dir).join("(FLMP notes).pyscript");
-        if pr_script.exists() {
-            let _ = std::fs::remove_file(&pr_script);
+        for name in PIANOROLL_SCRIPT_FILES {
+            let pr_script = piano_roll_scripts_dir(&settings_dir).join(name);
+            if pr_script.exists() {
+                let _ = std::fs::remove_file(&pr_script);
+            }
         }
         for aux in ["flmp_request.json", "flmp_reply.json"] {
             let p = piano_roll_scripts_dir(&settings_dir).join(aux);
@@ -1603,5 +1612,36 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn scripts_are_stale_until_both_piano_roll_script_copies_exist() {
+        let tmp = std::env::temp_dir().join(format!("flmp_script_copies_{}", std::process::id()));
+        let hw_dir = tmp.join("Hardware").join(SCRIPT_FOLDER_NAME);
+        let pr_dir = piano_roll_scripts_dir(&tmp);
+        std::fs::create_dir_all(&hw_dir).unwrap();
+        std::fs::create_dir_all(&pr_dir).unwrap();
+        std::fs::write(
+            hw_dir.join("device_FLMP.py"),
+            render_controller_script(DEFAULT_FL_PORT),
+        )
+        .unwrap();
+        std::fs::write(
+            pr_dir.join("(FLMP notes).pyscript"),
+            PIANOROLL_SCRIPT_SOURCE,
+        )
+        .unwrap();
+
+        let with_one_copy = are_scripts_up_to_date(Some(&tmp), DEFAULT_FL_PORT);
+        std::fs::write(
+            pr_dir.join("(FLMP notes) 2.pyscript"),
+            PIANOROLL_SCRIPT_SOURCE,
+        )
+        .unwrap();
+        let with_both_copies = are_scripts_up_to_date(Some(&tmp), DEFAULT_FL_PORT);
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(!with_one_copy);
+        assert!(with_both_copies);
     }
 }

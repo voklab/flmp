@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 static NEXT_NOTE_REQ_ID: AtomicU32 = AtomicU32::new(1);
 
-/// Default number of `Down` presses in FL Studio's Piano Roll Tools -> Scripts menu
-/// after landing on "Run last script again" so `(FLMP notes)` (sorted first) is selected.
+/// Number of `Down` presses in FL Studio's Piano Roll Tools -> Scripts menu. It selects the
+/// first `(FLMP notes)` copy once a script has run since FL Studio started, and the second
+/// copy before that.
 pub const DEFAULT_SCRIPT_MENU_DOWNS: u8 = 2;
 
 #[derive(Debug, Serialize)]

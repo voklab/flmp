@@ -571,7 +571,9 @@ pub fn restore_backed_up_fl_scripts(fl_port: &str, ctrl_src: Option<&str>, pr_sr
     if let Some(pr) = pr_src {
         let pr_dir = piano_roll_scripts_dir(&settings_dir);
         if std::fs::create_dir_all(&pr_dir).is_ok() {
-            let _ = std::fs::write(pr_dir.join("(FLMP notes).pyscript"), pr);
+            for name in flmp_midi::setup::PIANOROLL_SCRIPT_FILES {
+                let _ = std::fs::write(pr_dir.join(name), pr);
+            }
         }
     }
 }
