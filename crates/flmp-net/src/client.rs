@@ -412,6 +412,7 @@ impl SessionClient {
         let actor_handle = tokio::spawn(async move {
             let mut client_seq: u32 = 0;
             let mut local_generation: u64 = initial_project_generation;
+            let mut session_generation: u64 = initial_project_generation;
             let mut journal_tick = tokio::time::interval(JOURNAL_FLUSH_INTERVAL);
             let mut mismatch_streak: u8 = 0;
             let mut last_preview_seq: std::collections::HashMap<(PeerId, TargetId), u32> =
@@ -673,6 +674,11 @@ impl SessionClient {
                                 head_checkpoint_hash,
                                 topology,
                             } => {
+                                if project_generation != session_generation {
+                                    session_generation = project_generation;
+                                    mirror.reset_for_new_generation();
+                                    mismatch_streak = 0;
+                                }
                                 let _ = evt_tx.send(ClientEvent::GenerationChanged {
                                     project_generation,
                                     head_checkpoint_hash,

@@ -944,3 +944,76 @@ async fn simultaneous_saves_never_swap_projects_between_peers_or_host() {
     host.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkpoint_generation_change_keeps_client_mirror_in_step() {
+    let mut host = SessionHost::start(HostConfig {
+        session_name: "Generation Reset".into(),
+        host_name: "Alice".into(),
+        host_color: [255, 80, 80],
+        net_mode: NetMode::LocalOnly,
+        journal_path: None,
+    })
+    .await
+    .expect("start host");
+
+    host.cmd_tx
+        .send(HostCommand::SeedState(vec![LiveOp {
+            target: TargetId::Tempo,
+            value: OpValue::I32(140_000),
+            gesture_end: true,
+        }]))
+        .unwrap();
+    let _ = timeout(Duration::from_secs(8), host.evt_rx.recv())
+        .await
+        .expect("seed commit event");
+
+    let mut bob = SessionClient::connect(
+        &host.editor_ticket,
+        ClientConfig {
+            name: "Bob".into(),
+            color: [80, 180, 255],
+            fl_version: "26.2.0".into(),
+            net_mode: NetMode::LocalOnly,
+            journal_path: None,
+        },
+    )
+    .await
+    .expect("bob connects");
+    assert!(!bob.export_mirror().await.expect("bob mirror").is_empty());
+
+    host.cmd_tx
+        .send(HostCommand::CommitCheckpoint {
+            checkpoint_rev: 1,
+            base_hash: None,
+            parent_hash: None,
+            mirror_rev: 0,
+            new_hash: [7u8; 32],
+            uncompressed_size: 3,
+            summary: "Added Sampler".into(),
+            required_plugins: Vec::new(),
+            bundled_samples: Vec::new(),
+            payload: vec![1, 2, 3],
+        })
+        .unwrap();
+
+    loop {
+        let evt = timeout(Duration::from_secs(8), bob.evt_rx.recv())
+            .await
+            .expect("bob recv timeout")
+            .expect("bob evt channel");
+        if matches!(evt, ClientEvent::GenerationChanged { .. }) {
+            break;
+        }
+    }
+
+    // The host clears its mirror when a checkpoint starts a new generation; the client must
+    // follow on the same message instead of drifting until a snapshot repair.
+    let host_snap = host.snapshot().await.expect("host snapshot");
+    let bob_mirror = bob.export_mirror().await.expect("bob mirror");
+    assert_eq!(bob_mirror.rev(), host_snap.rev);
+    assert_eq!(bob_mirror.root_hash(), host_snap.root_hash);
+
+    bob.shutdown().await;
+    host.shutdown().await;
+}

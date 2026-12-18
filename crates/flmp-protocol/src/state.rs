@@ -198,6 +198,15 @@ impl StateMirror {
         self.set(stamped.op.target, stamped.op.value.clone())
     }
 
+    /// Drop every value and note but keep `rev`. Host and clients both call this when a
+    /// checkpoint starts a new project generation, so their root hashes stay equal.
+    pub fn reset_for_new_generation(&mut self) {
+        *self = Self {
+            rev: self.rev,
+            ..Self::default()
+        };
+    }
+
     /// Replace the entire mirror from a host snapshot, filtering any invalid or out-of-bounds entries.
     pub fn load_snapshot(&mut self, snapshot: &SnapshotState) {
         self.values.clear();
@@ -587,9 +596,7 @@ impl HostEngine {
     /// Clear indexed live mirror state when advancing to a new structural checkpoint generation
     /// so stale channel/plugin indices from the previous project never replay onto the new one.
     pub fn reset_mirror_for_new_generation(&mut self) {
-        let next_rev = self.mirror.rev();
-        self.mirror = StateMirror::new();
-        self.mirror.rev = next_rev;
+        self.mirror.reset_for_new_generation();
         self.leases.clear();
         self.undo_stacks.clear();
         self.active_gestures.clear();
