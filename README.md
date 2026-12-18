@@ -87,7 +87,7 @@ scoop install https://github.com/voklab/flmp/releases/latest/download/flmp.json
 | :--- | :--- | :--- |
 | **Mixer, Faders, FX Mix/Bypass, Tempo & Steps** | `LIVE` | Syncs automatically in real time *(each producer keeps independent Play/Pause)*. |
 | **Piano Roll Melodies & Chords** | `AUTO` | Syncs automatically right after edits *(or click **Send Pattern Notes**)*. |
-| **New Plugins, Mixer FX, Samples & Playlist Clips** | `1-CLICK DROP` | FLMP saves and shares about 3 seconds after the change (or press **`Cmd+S`** / **`Ctrl+S`**), bundles new local `.wav` samples, and collaborators' FL Studio reloads the `.flp` automatically once idle. Switch **Auto-Load** to 1-Click to approve each update yourself *(old copy backed up to `FLMP_Backups/`)*. |
+| **New Plugins, Mixer FX, Samples & Playlist Clips** | `1-CLICK DROP` | New plugins, Mixer FX and samples are saved and shared about 3 seconds after the change; Playlist edits are shared when you press **`Cmd+S`** / **`Ctrl+S`**. FLMP bundles new local `.wav` samples, and collaborators' FL Studio reloads the `.flp` automatically once idle. Switch **Auto-Load** to 1-Click to approve each update yourself *(old copy backed up to `FLMP_Backups/`)*. |
 | **Custom Samples & Audio Bounces** | `P2P FILE` | Auto-bundled with project saves, or click **Share Audio / Sample...** to send `.wav` / `.flac` / `.ogg` / `.mp3` files straight into everyone's `FLMP_Samples` folder. |
 
 ---
