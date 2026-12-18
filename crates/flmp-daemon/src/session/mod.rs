@@ -318,16 +318,30 @@ impl SessionView {
         self.my_role.is_some_and(Role::can_edit)
     }
 
-    /// True if a due auto-sync may save the local structural change now.
-    fn auto_sync_ready(&self) -> bool {
-        self.auto_sync_enabled
+    /// What a due auto-sync does with the local structural change.
+    fn auto_sync_step(&self) -> AutoSyncStep {
+        let wanted = self.auto_sync_enabled
             && self.can_edit()
             && self.fl_connected
             && self.active_project_path.is_some()
-            && self.quarantined_checkpoints.is_empty()
-            && self.pending_notes.is_empty()
-            && self.local_structure_dirty.is_some()
+            && self.local_structure_dirty.is_some();
+        if !wanted {
+            return AutoSyncStep::Cancel;
+        }
+        if self.quarantined_checkpoints.is_empty() && self.pending_notes.is_empty() {
+            AutoSyncStep::Save
+        } else {
+            AutoSyncStep::Wait
+        }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AutoSyncStep {
+    Save,
+    /// Incoming notes or a received update are still pending; the save stays due.
+    Wait,
+    Cancel,
 }
 
 pub enum UiAction {
@@ -643,6 +657,32 @@ mod tests {
         assert!(after_local_change.allows_auto_sync());
         assert!(!SyncPhase::AwaitingProjectLoad.allows_auto_sync());
         assert!(!loading.allows_auto_sync());
+    }
+
+    #[test]
+    fn due_auto_sync_waits_for_pending_notes_instead_of_dropping_the_save() {
+        let mut view = SessionView {
+            my_role: Some(Role::Editor),
+            fl_connected: true,
+            active_project_path: Some(PathBuf::from("song.flp")),
+            local_structure_dirty: Some("Added FL Keys".into()),
+            ..SessionView::default()
+        };
+        assert_eq!(view.auto_sync_step(), AutoSyncStep::Save);
+
+        view.pending_notes.insert(
+            (1, 0),
+            NoteBatch {
+                pattern: 1,
+                channel: 0,
+                ppq: 96,
+                notes: Vec::new(),
+            },
+        );
+        assert_eq!(view.auto_sync_step(), AutoSyncStep::Wait);
+
+        view.local_structure_dirty = None;
+        assert_eq!(view.auto_sync_step(), AutoSyncStep::Cancel);
     }
 
     #[test]

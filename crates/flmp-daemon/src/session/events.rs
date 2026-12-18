@@ -400,6 +400,7 @@ impl SessionRuntime {
                     (self.repaint)();
                 } else if ok {
                     // User manually opened/reloaded a project while in session.
+                    self.auto_sync_due_at = None;
                     if let ActiveNet::Host(h) = &self.active_net {
                         self.session_topology = Some(topology);
                         let _ = h.cmd_tx.send(HostCommand::UpdateTopology(topology));

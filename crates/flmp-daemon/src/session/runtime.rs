@@ -319,18 +319,19 @@ impl SessionRuntime {
                 && self.fl_version_supported
                 && self.sync_phase.allows_auto_sync();
             if phase_ok && cooldown_ok {
-                let ready = self.view.lock().unwrap().auto_sync_ready();
-                if ready {
-                    if is_mouse_button_down() {
+                let step = self.view.lock().unwrap().auto_sync_step();
+                match step {
+                    AutoSyncStep::Save if is_mouse_button_down() => {
                         // Wait until the user finishes dragging before triggering save.
                         self.auto_sync_due_at = Some(Instant::now() + Duration::from_millis(1500));
-                    } else {
+                    }
+                    AutoSyncStep::Save => {
                         self.auto_sync_due_at = None;
                         self.last_auto_sync_at = Some(Instant::now());
                         let _ = self.self_tx.send(UiAction::SyncStructureNow);
                     }
-                } else {
-                    self.auto_sync_due_at = None;
+                    AutoSyncStep::Wait => {}
+                    AutoSyncStep::Cancel => self.auto_sync_due_at = None,
                 }
             }
         }
