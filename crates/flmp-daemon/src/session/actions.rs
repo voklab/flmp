@@ -1515,8 +1515,8 @@ impl SessionRuntime {
         };
         if let Some((orig_pos, item)) = q_opt {
             // Enforce verified FL Studio >= 26.2 compatibility before auto-opening received `.flp` files.
-            if open_in_fl {
-                let verified_fl = {
+            let verified_fl = open_in_fl
+                .then(|| {
                     let v = self.view.lock().unwrap();
                     if v.fl_connected {
                         v.fl_version.clone()
@@ -1524,7 +1524,9 @@ impl SessionRuntime {
                         detect_installed_fl_version(v.prefs.fl_studio_path.as_deref())
                             .or_else(|| v.fl_version.clone())
                     }
-                };
+                })
+                .flatten();
+            if open_in_fl {
                 let incompatible = match &verified_fl {
                                     Some(ver) if !is_fl_version_supported(ver) => Some(format!(
                                         "Blocked opening shared .flp: your FL Studio ({ver}) is older than 2026.2. Update FL Studio or use 'Save Copy...'."
@@ -1624,8 +1626,18 @@ impl SessionRuntime {
                             .file_name()
                             .and_then(|n| n.to_str())
                             .unwrap_or("project.flp");
+                        let newer_fl = item
+                            .preflight
+                            .fl_version
+                            .as_deref()
+                            .zip(verified_fl.as_deref())
+                            .filter(|(saved, local)| is_saved_with_newer_fl(saved, local));
                         v.error_banner = None;
-                        v.status_banner = Some(if open_in_fl {
+                        v.status_banner = Some(if let Some((saved, local)) = newer_fl {
+                            format!(
+                                "Loading \"{fname}\": it was saved with FL Studio {saved} and yours is {local}, so FL Studio asks before opening it. Confirm there to continue."
+                            )
+                        } else if open_in_fl {
                             format!(
                                 "Loading \"{fname}\" in FL Studio — live sync resumes once loaded..."
                             )

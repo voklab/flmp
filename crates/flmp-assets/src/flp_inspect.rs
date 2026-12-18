@@ -384,6 +384,22 @@ pub fn is_fl_version_26_2_or_newer(version: &str) -> bool {
     major > 26 || (major == 26 && minor >= 2)
 }
 
+/// True if a project saved with FL Studio `saved` is newer than the local FL Studio `local`,
+/// which makes FL Studio ask before opening it. Compares major.minor.release only: a
+/// `.flp` also records the build number, the running FL Studio does not report one.
+pub fn is_saved_with_newer_fl(saved: &str, local: &str) -> bool {
+    match (fl_release(saved), fl_release(local)) {
+        (Some(saved), Some(local)) => saved > local,
+        _ => false,
+    }
+}
+
+/// `[major, minor, release]` of an FL Studio version string such as `26.2.0.5858`.
+fn fl_release(version: &str) -> Option<[u32; 3]> {
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().ok());
+    Some([parts.next()??, parts.next()??, parts.next()??])
+}
+
 /// Result of resolving `.flp`-referenced sample paths on the sender's machine before bundling.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedSampleSet {
@@ -702,6 +718,16 @@ mod tests {
         assert_eq!(report.missing_samples.len(), 2);
         assert!(!is_fl_version_26_2_or_newer("26.1.7"));
         assert!(is_fl_version_26_2_or_newer("26.2.0.5858"));
+    }
+
+    #[test]
+    fn newer_fl_is_detected_from_major_minor_release() {
+        assert!(is_saved_with_newer_fl("26.2.2.5735", "26.2.0"));
+        assert!(is_saved_with_newer_fl("27.0.0.1", "26.9.9"));
+        assert!(!is_saved_with_newer_fl("26.2.0.5858", "26.2.0"));
+        assert!(!is_saved_with_newer_fl("26.2.0.5858", "26.2.2"));
+        assert!(!is_saved_with_newer_fl("unknown", "26.2.0"));
+        assert!(!is_saved_with_newer_fl("26.2.2.5735", ""));
     }
 
     #[test]

@@ -457,6 +457,18 @@ impl FlmpApp {
                             .size(11.5)
                             .color(DOT_AMBER),
                         );
+                    } else if let (Some(saved), Some(local)) =
+                        (&item.preflight.fl_version, &snap.fl_version)
+                        && flmp_assets::is_saved_with_newer_fl(saved, local)
+                    {
+                        wrapped_label(
+                            ui,
+                            RichText::new(format!(
+                                "Saved with FL Studio {saved}, newer than yours ({local}). FL Studio asks before opening it; the same FL Studio version on both computers avoids that."
+                            ))
+                            .size(11.5)
+                            .color(DOT_AMBER),
+                        );
                     }
                     if !item.plugins.is_empty() {
                         wrapped_label(

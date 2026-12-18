@@ -14,7 +14,8 @@ use crate::updater::{
 use flmp_assets::{
     AssetManifest, CasStore, CheckpointDelta, CheckpointStore, ChunkRef, FlpInspection,
     PreflightReport, QuarantinedCheckpoint, diff_flp_inspections, hex_short, inspect_flp_file,
-    preflight_check_with_extra_dir, resolve_local_sample_paths, scan_installed_plugins,
+    is_saved_with_newer_fl, preflight_check_with_extra_dir, resolve_local_sample_paths,
+    scan_installed_plugins,
 };
 use flmp_midi::bridge::{BridgeEvent, BridgeHandle, spawn_live_midi_bridge, spawn_mock_bridge};
 use flmp_midi::loopback::{ensure_loopback, loopback_status};
