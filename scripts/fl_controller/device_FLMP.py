@@ -127,6 +127,16 @@ PIANO_ROLL_DEBOUNCE_S = 0.65
 NOTE_SYNC_SUPPRESS_S = 1.40
 TOPOLOGY_POLL_INTERVAL_S = 0.55
 MAX_MIXER_TOPOLOGY_TRACKS = 64
+# Plugin windows first: they are the most specific answer to "where is this producer".
+PRESENCE_WINDOWS = (
+    midi.widPluginGenerator,
+    midi.widPluginEffect,
+    midi.widPianoRoll,
+    midi.widPlaylist,
+    midi.widChannelRack,
+    midi.widMixer,
+    midi.widBrowser,
+)
 
 # ---- Runtime state (rebuilt cleanly whenever FL reloads scripts) ----
 _started_mono = time.monotonic()
@@ -698,6 +708,21 @@ def _selected_channel():
     return 0
 
 
+def _focused_window():
+    """Return the `midi.widXXX` id of FL's focused window, or -1 when none of them has focus.
+
+    `ui.getFocusedFormID()` is not usable for this: a generator plugin reports its channel
+    index, which collides with the widXXX ids.
+    """
+    try:
+        for wid in PRESENCE_WINDOWS:
+            if ui.getFocused(wid):
+                return wid
+    except Exception:
+        pass
+    return -1
+
+
 def _is_piano_roll_focused():
     try:
         if hasattr(ui, "getFocused") and ui.getFocused(midi.widPianoRoll):
@@ -1099,9 +1124,7 @@ def _check_presence(now):
     if now - _last_presence_sent < 0.15:
         return
     try:
-        focused = int(ui.getFocusedFormID())
-        if focused < -32768 or focused > 32767:
-            focused = -1
+        focused = _focused_window()
         pat = int(patterns.patternNumber()) & 0xFFFF
         ch = int(channels.selectedChannel(0, 0, 1)) & 0xFFFF if hasattr(channels, "selectedChannel") else 0
         mx = int(mixer.trackNumber()) & 0xFFFF

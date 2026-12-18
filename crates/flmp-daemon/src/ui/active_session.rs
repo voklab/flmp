@@ -681,7 +681,7 @@ impl FlmpApp {
                                         format!("Mixer {}", pr.selected_mixer)
                                     }
                                 });
-                            format!("{pat_label} • {ch_label} • {mx_label}")
+                            presence_location(pr.focused_window, &pat_label, &ch_label, &mx_label)
                         }
                         None => "Connected".into(),
                     };
@@ -727,10 +727,12 @@ impl FlmpApp {
                             });
                         },
                         |ui, _rtl| {
-                            truncated_label(
-                                ui,
-                                RichText::new(&loc).size(11.5).color(TEXT_SECONDARY),
-                            );
+                            let loc_color = if p.presence.is_some() {
+                                c
+                            } else {
+                                TEXT_SECONDARY
+                            };
+                            truncated_label(ui, RichText::new(&loc).size(11.5).color(loc_color));
                         },
                     );
                 });
@@ -948,5 +950,34 @@ impl FlmpApp {
                 }
             });
         }
+    }
+}
+
+/// Where a collaborator is working, from the FL Studio `midi.widXXX` window id that
+/// `device_FLMP.py` reports plus their active pattern, channel and mixer track.
+fn presence_location(focused_window: i32, pattern: &str, channel: &str, mixer: &str) -> String {
+    match focused_window {
+        0 => format!("Mixer • {mixer}"),
+        1 => format!("Channel Rack • {pattern} • {channel}"),
+        2 => "Playlist".into(),
+        3 => format!("Piano Roll • {pattern} • {channel}"),
+        4 => "Browser".into(),
+        6 => format!("Mixer FX • {mixer}"),
+        7 => format!("Instrument • {channel}"),
+        _ => format!("{pattern} • {channel} • {mixer}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::presence_location;
+
+    #[test]
+    fn presence_location_names_the_focused_fl_window() {
+        let loc = |window| presence_location(window, "Verse", "Serum 2", "Bass Bus");
+        assert_eq!(loc(3), "Piano Roll • Verse • Serum 2");
+        assert_eq!(loc(0), "Mixer • Bass Bus");
+        assert_eq!(loc(7), "Instrument • Serum 2");
+        assert_eq!(loc(-1), "Verse • Serum 2 • Bass Bus");
     }
 }

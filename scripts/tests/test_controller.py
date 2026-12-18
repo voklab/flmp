@@ -84,7 +84,11 @@ def install_fl_mocks():
     midi.CT_GenPlug = 2
     midi.CT_AudioClip = 4
     midi.CR_HighlightChannels = 1
+    midi.widMixer = 0
+    midi.widChannelRack = 1
+    midi.widPlaylist = 2
     midi.widPianoRoll = 3
+    midi.widBrowser = 4
     midi.widPluginEffect = 6
     midi.widPluginGenerator = 7
     midi.FPT_Menu = 90
@@ -657,6 +661,28 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(len(loaded_frames), 1)
         ok_byte, ch_cnt, fx_cnt, _h = struct.unpack_from("<BHHQ", loaded_frames[0], 0)
         self.assertEqual((ok_byte, ch_cnt, fx_cnt), (1, 3, 1))
+
+    def test_presence_reports_focused_window_not_ambiguous_form_id(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+        state["sysex_out"].clear()
+
+        # A focused generator plugin reports its channel index as the form id, which collides
+        # with widPianoRoll (3) when it sits on channel 3.
+        midi = sys.modules["midi"]
+        sys.modules["ui"].getFocused = lambda wid: wid == midi.widPluginGenerator
+        sys.modules["ui"].getFocusedFormID = lambda: 3
+        ctrl._check_presence(ctrl.time.monotonic() + 1.0)
+
+        presence = [
+            ctrl.parse_frame(w)[4]
+            for w in state["sysex_out"]
+            if ctrl.parse_frame(w)[0] == ctrl.MSG_PRESENCE
+        ]
+        self.assertEqual(len(presence), 1)
+        focused = struct.unpack_from("<h", presence[0], 0)[0]
+        self.assertEqual(focused, midi.widPluginGenerator)
 
 
 if __name__ == "__main__":
