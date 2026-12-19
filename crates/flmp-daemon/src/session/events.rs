@@ -521,7 +521,7 @@ impl SessionRuntime {
                 head_checkpoint_hash,
                 topology,
             } => {
-                self.session_generation = project_generation;
+                self.enter_generation(project_generation);
                 if let Some(h) = head_checkpoint_hash {
                     self.last_head_checkpoint_hash = Some(h);
                 }
@@ -847,7 +847,7 @@ impl SessionRuntime {
                 head_checkpoint_hash,
                 topology,
             } => {
-                self.session_generation = project_generation;
+                self.enter_generation(project_generation);
                 if let Some(h) = head_checkpoint_hash {
                     self.last_head_checkpoint_hash = Some(h);
                 }

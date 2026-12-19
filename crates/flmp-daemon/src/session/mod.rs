@@ -389,10 +389,8 @@ impl SessionView {
         held_for_manual_load: bool,
         head: Option<[u8; 32]>,
     ) -> Option<&PendingCheckpointUi> {
-        let mid_session = self.auto_load_updates
-            && !held_for_manual_load
-            && self.local_structure_dirty.is_none()
-            && self.pending_notes.is_empty();
+        let mid_session =
+            self.auto_load_updates && !held_for_manual_load && self.local_structure_dirty.is_none();
         if !first_join && !mid_session {
             return None;
         }
@@ -820,6 +818,48 @@ mod tests {
 
         view.local_structure_dirty = None;
         assert_eq!(view.auto_sync_step(), AutoSyncStep::Cancel);
+    }
+
+    fn ready_update(hash: [u8; 32]) -> PendingCheckpointUi {
+        PendingCheckpointUi {
+            author_id: PeerId::from_bytes([7; 32]),
+            author_name: "Alex".into(),
+            quarantined: QuarantinedCheckpoint {
+                checkpoint_rev: 1,
+                hash,
+                summary: "song.flp".into(),
+                uncompressed_size: 0,
+                delta_bytes: 0,
+                quarantine_path: PathBuf::new(),
+            },
+            preflight: PreflightReport::default(),
+            plugins: Vec::new(),
+            inspection_ok: true,
+            is_fork: false,
+            diff_summary: None,
+            bundled_samples: Vec::new(),
+            samples_ready: 0,
+        }
+    }
+
+    #[test]
+    fn notes_queued_while_out_of_step_do_not_hold_back_the_update() {
+        let head = [0xB0; 32];
+        let mut view = SessionView::default();
+        view.quarantined_checkpoints.push(ready_update(head));
+        view.pending_notes.insert(
+            (1, 0),
+            NoteBatch {
+                pattern: 1,
+                channel: 0,
+                ppq: 96,
+                notes: Vec::new(),
+            },
+        );
+
+        let chosen = view.auto_load_candidate(false, false, Some(head));
+
+        assert_eq!(chosen.map(|update| update.quarantined.hash), Some(head));
     }
 
     #[test]

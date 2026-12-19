@@ -252,6 +252,16 @@ impl SessionRuntime {
         }
     }
 
+    /// Records the project generation the host announced. Its project file already holds
+    /// the notes committed before it, so notes still queued for the old one are dropped.
+    pub(super) fn enter_generation(&mut self, project_generation: u64) {
+        if project_generation == self.session_generation {
+            return;
+        }
+        self.session_generation = project_generation;
+        self.view.lock().unwrap().pending_notes.clear();
+    }
+
     pub(super) fn maybe_auto_load_ready_checkpoint(&mut self) {
         if matches!(self.active_net, ActiveNet::None)
             || !self.fl_version_supported
