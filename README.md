@@ -147,6 +147,7 @@ FLMP is an early preview. Keep backups of your projects.
 
 - **Badge says *"FL Studio Open"* or *"Link Needed"* instead of green *"FL Studio Connected"*:** Close FL Studio completely, then click **Open** (or **Open in FL**) inside FLMP once.
 - **What is *"Copy Listen-Only Invite"*?** Lets a friend join and watch/listen in their own FL Studio without being able to change any controls or notes.
+- **How do I get rid of a project?** The **×** next to a project or session only takes it off the list. The trash icon beside it asks first, then moves the `.flp` to the Trash (Recycle Bin on Windows) together with the update copies and backups FLMP saved next to it, and removes its previous sessions. Samples stay on disk. It is not available while a session is running.
 - **Where are my files stored?** Strictly on your computers (no accounts, no cloud storage). Internet mode uses encrypted peer-to-peer connections (public relays only forward encrypted packets when home routers block direct NAT traversal).
 
 </details>
