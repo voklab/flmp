@@ -32,7 +32,7 @@
 
 <br />
 
-> **Early Preview:** Expect occasional bugs or plugin quirks while we iterate rapidly — bug reports and contributions are welcome. Built-in 1-click updates keep you on the latest release automatically. Requires **FL Studio 2026.2+** on **macOS 14+ (Apple Silicon)** or **Windows 11 (25H2+)**.
+> **Early Preview (beta):** Keep backups of your projects. Expect occasional bugs or plugin quirks while we iterate rapidly — bug reports and contributions are welcome. Built-in 1-click updates keep you on the latest release automatically. Requires **FL Studio 2026.2+** on **macOS 14+ (Apple Silicon)** or **Windows 11 (25H2+)**.
 
 ---
 
@@ -113,6 +113,19 @@ Windows and macOS producers can collaborate together seamlessly in the same sess
 | **FL Studio 2026.2+ (Trial)** | `PARTIAL` | Live controls & Piano Roll work; reopening saved `.flp` files requires a license. |
 | **FL Studio 2025 or Older** | `UNSUPPORTED` | Requires FL Studio 2026.2+ Python scripting floor & project version parity. |
 | **Third-Party VST Plugins** | `LOCAL AUDIO` | Both peers need the VST installed, or bounce the track to audio and send it via **Share Audio / Sample...**. |
+
+---
+
+## Known Limits
+
+FLMP is an early preview. Keep backups of your projects.
+
+- **An update reloads the project.** New plugins, Mixer FX, samples and Playlist edits reach collaborators as a saved `.flp` that their FL Studio reloads. Local edits FLMP does not track, such as unsaved Playlist changes, are not merged into it. The file it replaces is kept in `FLMP_Backups/`.
+- **Playlist edits are not detected.** They are shared when you press **`Cmd+S`** / **`Ctrl+S`**, not automatically.
+- **Two saves at the same moment.** The first save wins. The other producer's save stays on their disk, and they load the winning update and redo their change.
+- **Notes and a new plugin at the same time.** Piano Roll notes that arrive while you have a new plugin or sample that is not shared yet wait, and so does your own share, until you click **Apply Notes to FL Studio**.
+- **Piano Roll sync presses keys in FL Studio.** FLMP opens the Piano Roll's script menu and sends key presses to run its note script. FL Studio must be in front for that, and an open menu or dialog delays it.
+- **Windows gets less hands-on testing.** Every release runs the automated tests on Windows, but most testing with a real FL Studio happens on macOS.
 
 ---
 

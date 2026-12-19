@@ -940,7 +940,7 @@
           <div class="note-item">
             <h3 class="note-title">Early Preview &amp; Unsigned Builds</h3>
             <p class="note-desc">
-              Expect occasional bugs or plugin quirks. Community builds are not yet Apple notarized or Windows Authenticode signed; verify every download with its published <code>.sha256</code> checksum.
+              Keep backups of your projects. Expect occasional bugs or plugin quirks. Community builds are not yet Apple notarized or Windows Authenticode signed; verify every download with its published <code>.sha256</code> checksum.
             </p>
           </div>
 
@@ -978,6 +978,42 @@
                   </p>
                   <p>
                     <strong>Automatic Backups:</strong> Before opening an incoming <code>.flp</code> update, FLMP saves a copy of your previous file inside <code>FLMP_Backups/</code> so nothing is ever overwritten without a safety net.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="accordion" data-open="false">
+            <button
+              class="accordion-trigger"
+              type="button"
+              aria-expanded="false"
+              aria-controls="known-limits-drawer"
+            >
+              <span>Known limits</span>
+              <svg class="accordion-chevron" aria-hidden="true"><use href="#ic-chevron"/></svg>
+            </button>
+            <div id="known-limits-drawer" class="drawer-body" data-open="false" aria-hidden="true" inert>
+              <div class="drawer-content">
+                <div class="accordion-inner">
+                  <p>
+                    <strong>An update reloads the project:</strong> New plugins, Mixer FX, samples and Playlist edits reach collaborators as a saved <code>.flp</code> that their FL Studio reloads. Local edits FLMP does not track, such as unsaved Playlist changes, are not merged into it.
+                  </p>
+                  <p>
+                    <strong>Playlist edits are not detected:</strong> They are shared when you press <strong>Cmd+S</strong> / <strong>Ctrl+S</strong>, not automatically.
+                  </p>
+                  <p>
+                    <strong>Two saves at the same moment:</strong> The first save wins. The other producer's save stays on their disk, and they load the winning update and redo their change.
+                  </p>
+                  <p>
+                    <strong>Notes and a new plugin at the same time:</strong> Piano Roll notes that arrive while you have a new plugin or sample that is not shared yet wait, and so does your own share, until you click <strong>Apply Notes to FL Studio</strong>.
+                  </p>
+                  <p>
+                    <strong>Piano Roll sync presses keys in FL Studio:</strong> FLMP opens the Piano Roll's script menu and sends key presses to run its note script. FL Studio must be in front for that, and an open menu or dialog delays it.
+                  </p>
+                  <p>
+                    <strong>Windows gets less hands-on testing:</strong> Every release runs the automated tests on Windows, but most testing with a real FL Studio happens on macOS.
                   </p>
                 </div>
               </div>

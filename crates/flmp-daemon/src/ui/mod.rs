@@ -705,8 +705,8 @@ impl FlmpApp {
 
     fn render_updater_footer(&mut self, ui: &mut egui::Ui, snap: &SessionView) {
         let ver_prefix = match &snap.local_short_sha {
-            Some(sha) => format!("v{} ({sha})", env!("CARGO_PKG_VERSION")),
-            None => format!("v{}", env!("CARGO_PKG_VERSION")),
+            Some(sha) => format!("v{} Beta ({sha})", env!("CARGO_PKG_VERSION")),
+            None => format!("v{} Beta", env!("CARGO_PKG_VERSION")),
         };
 
         let busy = matches!(

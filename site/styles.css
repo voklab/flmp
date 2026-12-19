@@ -1800,6 +1800,10 @@ p code,
   margin-top: 1.375rem;
 }
 
+.notes-extra .accordion + .accordion {
+  margin-top: 0.625rem;
+}
+
 .site-footer {
   margin-top: 7rem;
   padding-top: 2rem;
