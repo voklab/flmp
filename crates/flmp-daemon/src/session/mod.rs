@@ -347,6 +347,19 @@ impl SessionView {
         presence_location(pr.focused_window, &pattern, &channel, &mixer)
     }
 
+    /// Stores a collaborator's presence. Returns the FL Studio hint to show when they moved.
+    pub fn set_peer_presence(&mut self, pres: PresenceState) -> Option<String> {
+        let index = self.peers.iter().position(|p| p.info.id == pres.peer)?;
+        let location = self.presence_location(&pres, false);
+        let moved = self.peers[index]
+            .presence
+            .as_ref()
+            .is_none_or(|before| self.presence_location(before, false) != location);
+        let entry = &mut self.peers[index];
+        entry.presence = Some(pres);
+        moved.then(|| format!("{}: {location}", entry.info.name))
+    }
+
     pub fn can_edit(&self) -> bool {
         self.my_role.is_some_and(Role::can_edit)
     }
@@ -655,6 +668,49 @@ fn presence_location(focused_window: i32, pattern: &str, channel: &str, mixer: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_presence_gives_a_hint_only_when_the_collaborator_moved() {
+        let peer = PeerId::from_bytes([7; 32]);
+        let mut view = SessionView::default();
+        view.peers.push(PeerUiEntry {
+            info: PeerInfo {
+                id: peer,
+                name: "Alex".into(),
+                color: [0, 200, 150],
+                role: Role::Editor,
+            },
+            presence: None,
+        });
+        view.channel_names.insert(2, "Serum 2".into());
+        let in_window = |focused_window, selected_channel| PresenceState {
+            peer,
+            focused_window,
+            active_pattern: 4,
+            selected_channel,
+            selected_mixer: 9,
+            editing_target: None,
+        };
+
+        assert_eq!(
+            view.set_peer_presence(in_window(3, 2)).as_deref(),
+            Some("Alex: Piano Roll • Pattern 4 • Serum 2")
+        );
+        assert_eq!(view.set_peer_presence(in_window(3, 2)), None);
+        assert_eq!(
+            view.set_peer_presence(in_window(0, 2)).as_deref(),
+            Some("Alex: Mixer • Mixer 9")
+        );
+        // The Mixer label names no channel, so a channel change there is not a move.
+        assert_eq!(view.set_peer_presence(in_window(0, 5)), None);
+        assert_eq!(view.peers[0].presence.as_ref().unwrap().selected_channel, 5);
+
+        let stranger = PresenceState {
+            peer: PeerId::from_bytes([9; 32]),
+            ..in_window(3, 2)
+        };
+        assert_eq!(view.set_peer_presence(stranger), None);
+    }
 
     #[test]
     fn presence_location_names_the_focused_fl_window() {

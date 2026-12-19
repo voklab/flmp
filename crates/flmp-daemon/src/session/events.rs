@@ -460,7 +460,7 @@ impl SessionRuntime {
                 }
             }
             HostEvent::RemotePresence(pres) => {
-                let peer_bgr = {
+                let (peer_bgr, moved_hint) = {
                     let mut v = self.view.lock().unwrap();
                     let bgr = v
                         .peers
@@ -468,10 +468,7 @@ impl SessionRuntime {
                         .find(|p| p.info.id == pres.peer)
                         .map(|p| rgb_to_fl_bgr(p.info.color))
                         .unwrap_or(0x00FFAA55);
-                    if let Some(entry) = v.peers.iter_mut().find(|p| p.info.id == pres.peer) {
-                        entry.presence = Some(pres.clone());
-                    }
-                    bgr
+                    (bgr, v.set_peer_presence(pres.clone()))
                 };
                 if let Some(b) = &self.bridge {
                     b.highlight_peer(
@@ -480,6 +477,12 @@ impl SessionRuntime {
                         pres.selected_mixer as i16,
                         1500,
                     );
+                    // Out of step, the hint bar belongs to the sync warnings.
+                    if let Some(hint) = moved_hint
+                        && self.sync_phase.is_live()
+                    {
+                        b.show_hint(hint);
+                    }
                 }
                 (self.repaint)();
             }
@@ -784,7 +787,7 @@ impl SessionRuntime {
                 }
             }
             ClientEvent::RemotePresence(pres) => {
-                let peer_bgr = {
+                let (peer_bgr, moved_hint) = {
                     let mut v = self.view.lock().unwrap();
                     let bgr = v
                         .peers
@@ -792,10 +795,7 @@ impl SessionRuntime {
                         .find(|p| p.info.id == pres.peer)
                         .map(|p| rgb_to_fl_bgr(p.info.color))
                         .unwrap_or(0x0055AAFF);
-                    if let Some(entry) = v.peers.iter_mut().find(|p| p.info.id == pres.peer) {
-                        entry.presence = Some(pres.clone());
-                    }
-                    bgr
+                    (bgr, v.set_peer_presence(pres.clone()))
                 };
                 if let Some(b) = &self.bridge {
                     b.highlight_peer(
@@ -804,6 +804,12 @@ impl SessionRuntime {
                         pres.selected_mixer as i16,
                         1500,
                     );
+                    // Out of step, the hint bar belongs to the sync warnings.
+                    if let Some(hint) = moved_hint
+                        && self.sync_phase.is_live()
+                    {
+                        b.show_hint(hint);
+                    }
                 }
                 (self.repaint)();
             }
