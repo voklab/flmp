@@ -55,6 +55,7 @@ pub fn capture_doc_screenshots(out_dir: &Path) -> anyhow::Result<()> {
                 },
             ],
             last_seen_version: Some(env!("CARGO_PKG_VERSION").into()),
+            hide_whats_new: false,
         };
         SessionView {
             mode: SessionMode::Idle,

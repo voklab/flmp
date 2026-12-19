@@ -78,6 +78,9 @@ pub struct UserPrefs {
     /// The FLMP version whose "What's new" notice this user has closed.
     #[serde(default)]
     pub last_seen_version: Option<String>,
+    /// The user asked not to get "What's new" after updates. The button in the app still opens it.
+    #[serde(default)]
+    pub hide_whats_new: bool,
 }
 
 impl Default for UserPrefs {
@@ -92,11 +95,18 @@ impl Default for UserPrefs {
             recent_projects_curated: false,
             previous_sessions: Vec::new(),
             last_seen_version: None,
+            hide_whats_new: false,
         }
     }
 }
 
 impl UserPrefs {
+    /// True when "What's new" should open by itself: this version is new to the user and
+    /// they did not opt out.
+    pub fn announces_update(&self) -> bool {
+        !self.hide_whats_new && self.last_seen_version.as_deref() != Some(env!("CARGO_PKG_VERSION"))
+    }
+
     pub fn prefs_path(data_root: &Path) -> PathBuf {
         data_root.join(PREFS_FILE_NAME)
     }
@@ -312,6 +322,22 @@ mod tests {
         assert_eq!(loaded.previous_sessions[0].session_name, "Night Drive");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whats_new_opens_after_an_update_unless_the_user_opted_out() {
+        let mut prefs = UserPrefs {
+            last_seen_version: Some("0.0.1".into()),
+            ..UserPrefs::default()
+        };
+        assert!(prefs.announces_update());
+
+        prefs.hide_whats_new = true;
+        assert!(!prefs.announces_update());
+
+        prefs.hide_whats_new = false;
+        prefs.last_seen_version = Some(env!("CARGO_PKG_VERSION").into());
+        assert!(!prefs.announces_update());
     }
 
     #[test]

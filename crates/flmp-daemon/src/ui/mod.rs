@@ -195,6 +195,7 @@ impl FlmpApp {
             .unwrap_or_else(|| "Studio Session".into());
         let now = Instant::now();
         let settled = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
+        let show_changelog = init_prefs.announces_update();
 
         Self {
             controller,
@@ -221,8 +222,7 @@ impl FlmpApp {
             scroll_to_uninstall_frames: 0,
             toast: None,
             changelog: crate::changelog::releases(),
-            show_changelog: init_prefs.last_seen_version.as_deref()
-                != Some(env!("CARGO_PKG_VERSION")),
+            show_changelog,
         }
     }
 
@@ -329,6 +329,7 @@ impl eframe::App for FlmpApp {
             ui.ctx()
                 .global_style_mut(|style| style.spacing.tooltip_width = hint_width);
         }
+        self.render_changelog_popup(ui.ctx(), snap.prefs.hide_whats_new);
         // Capture scroll activity BEFORE `ScrollArea` consumes `smooth_scroll_delta` so we
         // stay at full 60-120Hz during trackpad/mousewheel coasting instead of throttling to 30Hz.
         let is_scrolling = ui
@@ -523,10 +524,6 @@ impl eframe::App for FlmpApp {
                             });
                             ui.add_space(10.0);
                         }
-                        if self.show_changelog {
-                            self.render_changelog_card(ui);
-                            ui.add_space(10.0);
-                        }
                     });
 
                 egui::ScrollArea::vertical()
@@ -663,47 +660,87 @@ impl FlmpApp {
         });
     }
 
-    fn render_changelog_card(&mut self, ui: &mut egui::Ui) {
-        let mut close = false;
-        glass_card(ui, |ui| {
-            ui.horizontal(|ui| {
-                truncated_label(
-                    ui,
-                    RichText::new("What's new")
-                        .strong()
-                        .size(14.0)
-                        .color(TEXT_PRIMARY),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = ghost_compact_button(ui, "Close").clicked();
+    /// "What's new" as a popup over the app. It fades in and out, and closes on its button,
+    /// on Escape and on a click beside it.
+    fn render_changelog_popup(&mut self, ctx: &egui::Context, hidden_after_updates: bool) {
+        let shown = ctx.animate_bool_with_time(
+            egui::Id::unique("whats_new_fade"),
+            self.show_changelog,
+            0.16,
+        );
+        if shown <= 0.0 {
+            return;
+        }
+        let window = ctx.content_rect();
+        let frame = egui::Frame::NONE
+            .fill(Color32::from_rgb(21, 21, 24).gamma_multiply(shown))
+            .stroke(Stroke::new(
+                1.0,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 30).gamma_multiply(shown),
+            ))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(15, 13));
+        let mut hide_after_updates = hidden_after_updates;
+        let modal = egui::Modal::new(egui::Id::unique("whats_new"))
+            .backdrop_color(Color32::from_black_alpha((150.0 * shown) as u8))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_opacity(shown);
+                ui.set_width((window.width() - 62.0).clamp(200.0, 400.0));
+                let mut close = false;
+                ui.horizontal(|ui| {
+                    truncated_label(
+                        ui,
+                        RichText::new("What's new")
+                            .strong()
+                            .size(14.0)
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close = ghost_compact_button(ui, "Close").clicked();
+                    });
                 });
-            });
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical()
-                .id_salt("changelog")
-                .max_height(230.0)
-                .show(ui, |ui| {
-                    for release in &self.changelog {
-                        truncated_label(
-                            ui,
-                            RichText::new(format!("v{}", release.version))
-                                .strong()
-                                .size(12.5)
-                                .color(TEXT_PRIMARY),
-                        );
-                        for change in &release.changes {
-                            wrapped_label(
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("changelog")
+                    .max_height((window.height() - 200.0).clamp(120.0, 360.0))
+                    .show(ui, |ui| {
+                        for release in &self.changelog {
+                            truncated_label(
                                 ui,
-                                RichText::new(format!("• {change}"))
-                                    .size(11.5)
-                                    .color(TEXT_SECONDARY),
+                                RichText::new(format!("v{}", release.version))
+                                    .strong()
+                                    .size(12.5)
+                                    .color(TEXT_PRIMARY),
                             );
+                            for change in &release.changes {
+                                wrapped_label(
+                                    ui,
+                                    RichText::new(format!("• {change}"))
+                                        .size(11.5)
+                                        .color(TEXT_SECONDARY),
+                                );
+                            }
+                            ui.add_space(6.0);
                         }
-                        ui.add_space(6.0);
-                    }
-                });
-        });
-        if close {
+                    });
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut hide_after_updates,
+                    RichText::new("Don't show this after updates")
+                        .size(11.5)
+                        .color(TEXT_SECONDARY),
+                )
+                .on_hover_text(
+                    "The What's new button at the bottom of the app still opens this list.",
+                );
+                close
+            });
+        if hide_after_updates != hidden_after_updates {
+            self.controller
+                .send(UiAction::SetWhatsNewHidden(hide_after_updates));
+        }
+        if self.show_changelog && (modal.inner || modal.should_close()) {
             self.show_changelog = false;
             self.controller.send(UiAction::MarkChangelogSeen);
         }

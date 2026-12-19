@@ -543,6 +543,7 @@ pub enum UiAction {
     ClearErrorBanner,
     ClearStatusBanner,
     MarkChangelogSeen,
+    SetWhatsNewHidden(bool),
     PushActiveNotes,
     RetryPendingNotes,
     ShareStem {
