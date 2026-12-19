@@ -809,62 +809,57 @@ impl FlmpApp {
         }
         let label_refs: Vec<&str> = btn_labels.iter().map(String::as_str).collect();
         let right_w = compact_buttons_width(ui, &label_refs);
-        let dismissed_sha = self.dismissed_update_sha.clone();
+        let dismissed = |target: &str| self.dismissed_update_sha.as_deref() == Some(target);
+        let (status_text, status_color, status_hint) = match &snap.update_state {
+            UpdateState::Checking => (format!("{ver_prefix} • Checking..."), TEXT_MUTED, None),
+            UpdateState::UpToDate => (format!("{ver_prefix} • Up to date"), DOT_OFFLINE, None),
+            UpdateState::Available { target_sha, .. } if dismissed(target_sha) => {
+                (format!("{ver_prefix} • Update snoozed"), DOT_OFFLINE, None)
+            }
+            UpdateState::Available { commits_behind, .. } => (
+                if *commits_behind == 1 {
+                    format!("{ver_prefix} • 1 update ready")
+                } else {
+                    format!("{ver_prefix} • {commits_behind} updates ready")
+                },
+                DOT_ONLINE,
+                None,
+            ),
+            UpdateState::ReleaseAvailable { tag, .. } if dismissed(tag) => {
+                (format!("{ver_prefix} • {tag} snoozed"), DOT_OFFLINE, None)
+            }
+            UpdateState::ReleaseAvailable { tag, .. } => (
+                format!("{ver_prefix} • Update {tag} ready"),
+                DOT_ONLINE,
+                None,
+            ),
+            UpdateState::Updating { stage } => (stage.clone(), ACCENT_EMERALD, None),
+            UpdateState::Reverting => (
+                "Reverting to previous version...".to_string(),
+                DOT_AMBER,
+                None,
+            ),
+            UpdateState::NotReachable { detail } => (
+                format!("{ver_prefix} • Updates not reachable"),
+                DOT_OFFLINE,
+                Some(detail.as_str()),
+            ),
+        };
+        // The row stacks its buttons under the status instead of cutting the status short.
+        let status_w = 15.0 + measure_text_width(ui, &status_text, 11.5, false);
 
         responsive_split_row(
             ui,
             right_w,
-            115.0,
-            |ui| match &snap.update_state {
-                UpdateState::Checking => {
-                    spinner_indicator(ui, TEXT_MUTED, &format!("{ver_prefix} • Checking..."));
-                }
-                UpdateState::UpToDate => {
-                    online_indicator(ui, DOT_OFFLINE, &format!("{ver_prefix} • Up to date"));
-                }
-                UpdateState::Available {
-                    commits_behind,
-                    target_sha,
-                } => {
-                    if dismissed_sha.as_deref() == Some(target_sha.as_str()) {
-                        online_indicator(
-                            ui,
-                            DOT_OFFLINE,
-                            &format!("{ver_prefix} • Update snoozed"),
-                        );
-                    } else {
-                        let label = if *commits_behind == 1 {
-                            format!("{ver_prefix} • 1 update ready")
-                        } else {
-                            format!("{ver_prefix} • {commits_behind} updates ready")
-                        };
-                        online_indicator(ui, DOT_ONLINE, &label);
-                    }
-                }
-                UpdateState::ReleaseAvailable { tag, .. } => {
-                    if dismissed_sha.as_deref() == Some(tag.as_str()) {
-                        online_indicator(ui, DOT_OFFLINE, &format!("{ver_prefix} • {tag} snoozed"));
-                    } else {
-                        online_indicator(
-                            ui,
-                            DOT_ONLINE,
-                            &format!("{ver_prefix} • Update {tag} ready"),
-                        );
-                    }
-                }
-                UpdateState::Updating { stage } => {
-                    spinner_indicator(ui, ACCENT_EMERALD, stage);
-                }
-                UpdateState::Reverting => {
-                    spinner_indicator(ui, DOT_AMBER, "Reverting to previous version...");
-                }
-                UpdateState::NotReachable { detail } => {
-                    online_indicator(
-                        ui,
-                        DOT_OFFLINE,
-                        &format!("{ver_prefix} • Updates not reachable"),
-                    )
-                    .on_hover_text(detail);
+            status_w,
+            |ui| {
+                let status = if busy {
+                    spinner_indicator(ui, status_color, &status_text)
+                } else {
+                    online_indicator(ui, status_color, &status_text)
+                };
+                if let Some(hint) = status_hint {
+                    status.on_hover_text(hint);
                 }
             },
             |ui, rtl| {
