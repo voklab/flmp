@@ -552,8 +552,22 @@ pub(super) fn glass_banner(
             ui.set_min_width(inner_w);
             let close_reserve = if dismissible { 26.0 } else { 0.0 };
             let text_w = (inner_w - 18.0 - close_reserve).max(40.0);
-            ui.horizontal_top(|ui| {
-                ui.set_max_width(inner_w);
+            let galley = egui::WidgetText::from(RichText::new(text).size(12.0).color(TEXT_PRIMARY))
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Wrap),
+                    text_w,
+                    egui::TextStyle::Body,
+                );
+            // The row has its final height before anything is placed, so the dot, the text
+            // and the close button center on one line however often the text wraps.
+            let tallest_fixed_item = if dismissible {
+                ui.spacing().interact_size.y
+            } else {
+                16.0
+            };
+            let row_size = Vec2::new(inner_w, galley.size().y.max(tallest_fixed_item));
+            ui.allocate_ui_with_layout(row_size, Layout::left_to_right(Align::Center), |ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 16.0), Sense::hover());
                 paint_breathing_orb(
                     ui,
@@ -563,16 +577,9 @@ pub(super) fn glass_banner(
                     pulse_kind_for_color(accent),
                     0.0,
                 );
-                ui.allocate_ui_with_layout(
-                    Vec2::new(text_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_max_width(text_w);
-                        wrapped_label(ui, RichText::new(text).size(12.0).color(TEXT_PRIMARY));
-                    },
-                );
+                ui.add(egui::Label::new(galley));
                 if dismissible {
-                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let btn =
                             egui::Button::new(RichText::new("×").size(12.5).color(TEXT_SECONDARY))
                                 .fill(Color32::TRANSPARENT)
