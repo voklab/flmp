@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! FLMP (`flmp` — FlowLink MultiPlayer) daemon, desktop UI, and CLI.
 
+mod changelog;
 mod icon;
 mod log_file;
 mod prefs;

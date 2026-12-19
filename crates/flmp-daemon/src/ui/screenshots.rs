@@ -53,6 +53,7 @@ pub fn capture_doc_screenshots(out_dir: &Path) -> anyhow::Result<()> {
                     last_active_unix_s: 100,
                 },
             ],
+            last_seen_version: Some(env!("CARGO_PKG_VERSION").into()),
         };
         SessionView {
             mode: SessionMode::Idle,

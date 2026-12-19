@@ -171,6 +171,8 @@ struct FlmpApp {
     confirming_uninstall: bool,
     scroll_to_uninstall_frames: u8,
     toast: Option<(String, Instant)>,
+    changelog: Vec<crate::changelog::Release>,
+    show_changelog: bool,
 }
 
 impl FlmpApp {
@@ -209,6 +211,9 @@ impl FlmpApp {
             confirming_uninstall: false,
             scroll_to_uninstall_frames: 0,
             toast: None,
+            changelog: crate::changelog::releases(),
+            show_changelog: init_prefs.last_seen_version.as_deref()
+                != Some(env!("CARGO_PKG_VERSION")),
         }
     }
 
@@ -503,6 +508,10 @@ impl eframe::App for FlmpApp {
                             });
                             ui.add_space(10.0);
                         }
+                        if self.show_changelog {
+                            self.render_changelog_card(ui);
+                            ui.add_space(10.0);
+                        }
                     });
 
                 egui::ScrollArea::vertical()
@@ -639,6 +648,52 @@ impl FlmpApp {
         });
     }
 
+    fn render_changelog_card(&mut self, ui: &mut egui::Ui) {
+        let mut close = false;
+        glass_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                truncated_label(
+                    ui,
+                    RichText::new("What's new")
+                        .strong()
+                        .size(14.0)
+                        .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = ghost_compact_button(ui, "Close").clicked();
+                });
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .id_salt("changelog")
+                .max_height(230.0)
+                .show(ui, |ui| {
+                    for release in &self.changelog {
+                        truncated_label(
+                            ui,
+                            RichText::new(format!("v{}", release.version))
+                                .strong()
+                                .size(12.5)
+                                .color(TEXT_PRIMARY),
+                        );
+                        for change in &release.changes {
+                            wrapped_label(
+                                ui,
+                                RichText::new(format!("• {change}"))
+                                    .size(11.5)
+                                    .color(TEXT_SECONDARY),
+                            );
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+        });
+        if close {
+            self.show_changelog = false;
+            self.controller.send(UiAction::MarkChangelogSeen);
+        }
+    }
+
     fn render_updater_footer(&mut self, ui: &mut egui::Ui, snap: &SessionView) {
         let ver_prefix = match &snap.local_short_sha {
             Some(sha) => format!("v{} ({sha})", env!("CARGO_PKG_VERSION")),
@@ -695,6 +750,7 @@ impl FlmpApp {
                     | UpdateState::Updating { .. }
                     | UpdateState::Reverting => {}
                 }
+                btn_labels.push("What's new".into());
                 btn_labels.push("Logs".into());
                 btn_labels.push("Uninstall".into());
             }
@@ -783,6 +839,14 @@ impl FlmpApp {
                         .clicked()
                 {
                     crate::log_file::open_logs_folder();
+                }
+                if rtl
+                    && !self.confirming_revert
+                    && ghost_compact_button(ui, "What's new")
+                        .on_hover_text("Changes in this and earlier versions")
+                        .clicked()
+                {
+                    self.show_changelog = true;
                 }
                 if let Some(rb) = &snap.rollback_info {
                     if self.confirming_revert {
@@ -943,6 +1007,14 @@ impl FlmpApp {
                         {
                             self.confirming_revert = true;
                         }
+                if !rtl
+                    && !self.confirming_revert
+                    && ghost_compact_button(ui, "What's new")
+                        .on_hover_text("Changes in this and earlier versions")
+                        .clicked()
+                {
+                    self.show_changelog = true;
+                }
                 if !rtl
                     && !self.confirming_revert
                     && ghost_compact_button(ui, "Logs")

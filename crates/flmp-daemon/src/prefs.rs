@@ -70,6 +70,9 @@ pub struct UserPrefs {
     pub recent_projects: Vec<PathBuf>,
     #[serde(default)]
     pub previous_sessions: Vec<CachedSession>,
+    /// The FLMP version whose "What's new" notice this user has closed.
+    #[serde(default)]
+    pub last_seen_version: Option<String>,
 }
 
 impl Default for UserPrefs {
@@ -82,6 +85,7 @@ impl Default for UserPrefs {
             selected_project: None,
             recent_projects: Vec::new(),
             previous_sessions: Vec::new(),
+            last_seen_version: None,
         }
     }
 }
@@ -102,10 +106,14 @@ impl UserPrefs {
     /// publishes `"FLMP Link"` before any one-time Documents TCC prompt can block I/O).
     pub fn load_fast(data_root: &Path) -> Self {
         let path = Self::prefs_path(data_root);
-        let mut prefs: Self = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let mut prefs: Self = match std::fs::read_to_string(&path) {
+            Ok(saved) => serde_json::from_str(&saved).unwrap_or_default(),
+            // A first run has nothing new to announce.
+            Err(_) => Self {
+                last_seen_version: Some(env!("CARGO_PKG_VERSION").into()),
+                ..Self::default()
+            },
+        };
 
         // Validate or auto-detect FL Studio installation path.
         let valid_fl = prefs

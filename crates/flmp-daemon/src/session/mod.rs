@@ -406,6 +406,7 @@ pub enum UiAction {
     },
     ClearErrorBanner,
     ClearStatusBanner,
+    MarkChangelogSeen,
     PushActiveNotes,
     RetryPendingNotes,
     ShareStem {

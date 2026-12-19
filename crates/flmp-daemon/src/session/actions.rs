@@ -640,6 +640,11 @@ impl SessionRuntime {
                 self.view.lock().unwrap().status_banner = None;
                 (self.repaint)();
             }
+            UiAction::MarkChangelogSeen => {
+                let mut v = self.view.lock().unwrap();
+                v.prefs.last_seen_version = Some(env!("CARGO_PKG_VERSION").into());
+                v.prefs.save(&self.data_root);
+            }
             UiAction::PushActiveNotes => {
                 if let Some(b) = &self.bridge {
                     let (pat, ch, fl_path) = {
