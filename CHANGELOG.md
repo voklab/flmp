@@ -3,6 +3,16 @@
 The FLMP app shows this list under "What's new". Each release is a `## <version>` heading
 followed by `- ` bullets, newest first.
 
+## 0.3.9
+- Added: a "Restart now" button after the FL Studio bridge is installed while FL Studio is open. FL Studio still asks about unsaved changes before it closes.
+- Added: a trash icon next to each "×" that deletes a project from disk. It asks first, then moves the file to the Trash or Recycle Bin together with the update copies and backups FLMP saved next to it. Samples stay.
+- Changed: "What's new" is a popup, with "Don't show this after updates".
+- Changed: the "×" of a "Recent" project sits inside its pill.
+- Fixed: the "Recent" row no longer runs past its card in a narrow window.
+- Fixed: hover hints wrap in a narrow window instead of being cut off.
+- Fixed: the version line at the bottom is no longer cut short.
+- Fixed: banners, the session name and row labels line up with the buttons next to them.
+
 ## 0.3.8
 - Added: remove a project from the "Recent" list and rename a session you host, right in the lobby. Removing never touches the file on disk.
 - Added: a received update waits while FL Studio records a take and loads when the take ends.
