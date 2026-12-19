@@ -652,36 +652,7 @@ impl FlmpApp {
                 inset_row(ui, |ui| {
                     let narrow = ui.available_width() < 305.0;
                     let loc = match &p.presence {
-                        Some(pr) => {
-                            let pat_label = snap
-                                .pattern_names
-                                .get(&pr.active_pattern)
-                                .cloned()
-                                .unwrap_or_else(|| {
-                                    if narrow {
-                                        format!("Pat {}", pr.active_pattern)
-                                    } else {
-                                        format!("Pattern {}", pr.active_pattern)
-                                    }
-                                });
-                            let ch_label = snap
-                                .channel_names
-                                .get(&pr.selected_channel)
-                                .cloned()
-                                .unwrap_or_else(|| format!("Ch {}", pr.selected_channel + 1));
-                            let mx_label = snap
-                                .mixer_names
-                                .get(&pr.selected_mixer)
-                                .cloned()
-                                .unwrap_or_else(|| {
-                                    if narrow {
-                                        format!("M{}", pr.selected_mixer)
-                                    } else {
-                                        format!("Mixer {}", pr.selected_mixer)
-                                    }
-                                });
-                            presence_location(pr.focused_window, &pat_label, &ch_label, &mx_label)
-                        }
+                        Some(pr) => snap.presence_location(pr, narrow),
                         None => "Connected".into(),
                     };
                     let loc_w = measure_text_width(ui, &loc, 11.5, false) + 6.0;
@@ -949,34 +920,5 @@ impl FlmpApp {
                 }
             });
         }
-    }
-}
-
-/// Where a collaborator is working, from the FL Studio `midi.widXXX` window id that
-/// `device_FLMP.py` reports plus their active pattern, channel and mixer track.
-fn presence_location(focused_window: i32, pattern: &str, channel: &str, mixer: &str) -> String {
-    match focused_window {
-        0 => format!("Mixer • {mixer}"),
-        1 => format!("Channel Rack • {pattern} • {channel}"),
-        2 => "Playlist".into(),
-        3 => format!("Piano Roll • {pattern} • {channel}"),
-        4 => "Browser".into(),
-        6 => format!("Mixer FX • {mixer}"),
-        7 => format!("Instrument • {channel}"),
-        _ => format!("{pattern} • {channel} • {mixer}"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::presence_location;
-
-    #[test]
-    fn presence_location_names_the_focused_fl_window() {
-        let loc = |window| presence_location(window, "Verse", "Serum 2", "Bass Bus");
-        assert_eq!(loc(3), "Piano Roll • Verse • Serum 2");
-        assert_eq!(loc(0), "Mixer • Bass Bus");
-        assert_eq!(loc(7), "Instrument • Serum 2");
-        assert_eq!(loc(-1), "Verse • Serum 2 • Bass Bus");
     }
 }
