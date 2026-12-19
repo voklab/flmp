@@ -77,12 +77,36 @@ pub enum SyncPhase {
     },
     OutOfStep {
         reason: String,
+        /// The only difference from the session is a local change that left every channel
+        /// on its row, so a collaborator's notes still land on the channel they were written for.
+        session_rows_intact: bool,
     },
 }
 
 impl SyncPhase {
     pub fn is_live(&self) -> bool {
         matches!(self, SyncPhase::Live)
+    }
+
+    /// True if a collaborator's notes can go into FL Studio now. Otherwise they queue.
+    pub fn applies_notes(&self) -> bool {
+        matches!(
+            self,
+            SyncPhase::Live
+                | SyncPhase::OutOfStep {
+                    session_rows_intact: true,
+                    ..
+                }
+        )
+    }
+
+    /// The phase a local structural change leads to. Notes keep applying only if they did
+    /// before and the change moved no channel to another row.
+    pub fn after_local_change(&self, reason: String, rows_kept: bool) -> SyncPhase {
+        SyncPhase::OutOfStep {
+            reason,
+            session_rows_intact: rows_kept && self.applies_notes(),
+        }
     }
 
     /// True if a local structural change may be saved and shared automatically in this phase.
@@ -793,6 +817,7 @@ mod tests {
         let live = SyncPhase::Live;
         let out_of_step = SyncPhase::OutOfStep {
             reason: "Added FL Keys".into(),
+            session_rows_intact: false,
         };
         let loading = SyncPhase::LoadingCheckpoint {
             expected_generation: 2,
@@ -824,10 +849,38 @@ mod tests {
     }
 
     #[test]
+    fn notes_keep_applying_after_a_local_change_that_left_channels_on_their_rows() {
+        let appended = SyncPhase::Live.after_local_change("Added Sampler".into(), true);
+        let moved = SyncPhase::Live.after_local_change("Removed a channel".into(), false);
+        let loading = SyncPhase::LoadingCheckpoint {
+            expected_generation: 2,
+            expected_hash: [0xAA; 32],
+        };
+
+        assert!(SyncPhase::Live.applies_notes());
+        assert!(appended.applies_notes());
+        assert!(!moved.applies_notes());
+        assert!(!loading.applies_notes());
+        assert!(!SyncPhase::AwaitingProjectLoad.applies_notes());
+
+        // A later change cannot bring back rows an earlier one moved.
+        let then_added = |phase: &SyncPhase| phase.after_local_change("Added FL Keys".into(), true);
+        assert!(then_added(&appended).applies_notes());
+        assert!(!then_added(&moved).applies_notes());
+        assert!(!then_added(&loading).applies_notes());
+        assert!(
+            !appended
+                .after_local_change("Removed a channel".into(), false)
+                .applies_notes()
+        );
+    }
+
+    #[test]
     fn local_structure_change_does_not_block_its_own_auto_sync() {
         // A local structural change is what enters `OutOfStep`, and it is all auto-sync shares.
         let after_local_change = SyncPhase::OutOfStep {
             reason: "Added Sampler".into(),
+            session_rows_intact: false,
         };
         let loading = SyncPhase::LoadingCheckpoint {
             expected_generation: 2,

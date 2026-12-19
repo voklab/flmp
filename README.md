@@ -123,7 +123,7 @@ FLMP is an early preview. Keep backups of your projects.
 - **An update reloads the project.** New plugins, Mixer FX, samples and Playlist edits reach collaborators as a saved `.flp` that their FL Studio reloads. Local edits FLMP does not track, such as unsaved Playlist changes, are not merged into it. The file it replaces is kept in `FLMP_Backups/`.
 - **Playlist edits are not detected.** They are shared when you press **`Cmd+S`** / **`Ctrl+S`**, not automatically.
 - **Two saves at the same moment.** The first save wins. The other producer's save stays on their disk, and they load the winning update and redo their change.
-- **Notes and a new plugin at the same time.** Piano Roll notes that arrive while you have a new plugin or sample that is not shared yet wait, and so does your own share, until you click **Apply Notes to FL Studio**.
+- **Notes and a moved channel at the same time.** If you clone, delete or replace a channel and Piano Roll notes arrive before that change is shared, the notes wait, and so does your own share, until you click **Apply Notes to FL Studio**. A plugin or sample added at the end of the Channel Rack does not hold them up.
 - **Piano Roll sync presses keys in FL Studio.** FLMP opens the Piano Roll's script menu and sends key presses to run its note script. FL Studio must be in front for that, and an open menu or dialog delays it.
 - **Windows gets less hands-on testing.** Every release runs the automated tests on Windows, but most testing with a real FL Studio happens on macOS.
 

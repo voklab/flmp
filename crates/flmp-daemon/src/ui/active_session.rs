@@ -267,7 +267,7 @@ impl FlmpApp {
                     self.controller.send(UiAction::ArmLiveSyncOnCurrentProject);
                 }
             });
-        } else if let SyncPhase::OutOfStep { reason } = &snap.sync_phase
+        } else if let SyncPhase::OutOfStep { reason, .. } = &snap.sync_phase
             && !has_incoming_update
         {
             ui.add_space(12.0);

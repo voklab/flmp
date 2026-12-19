@@ -50,6 +50,7 @@ pub enum BridgeEvent {
     LocalStructureDirty {
         topology: TopologySummary,
         summary: String,
+        rows_kept: bool,
     },
     ProjectLoaded {
         ok: bool,
@@ -330,10 +331,11 @@ pub fn spawn_live_midi_bridge(
                                     Ok(SysExMessage::Topology(topo)) => {
                                         let _ = evt_tx.send(BridgeEvent::LocalTopology(topo));
                                     }
-                                    Ok(SysExMessage::StructureDirty { topology, summary }) => {
+                                    Ok(SysExMessage::StructureDirty { topology, summary, rows_kept }) => {
                                         let _ = evt_tx.send(BridgeEvent::LocalStructureDirty {
                                             topology,
                                             summary,
+                                            rows_kept,
                                         });
                                     }
                                     Ok(SysExMessage::ProjectLoaded { ok, topology }) => {

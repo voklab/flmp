@@ -662,6 +662,35 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(state["mixer_arm"][1])
         self.assertFalse(state["mixer_slots"][1])
 
+    def test_structure_change_reports_whether_channels_kept_their_rows(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+
+        def rows_kept_flag(names):
+            state["chan_name"] = dict(enumerate(names))
+            state["chan_color"] = dict.fromkeys(range(len(names)), 0)
+            state["sysex_out"].clear()
+            ctrl._check_topology_and_playlist(ctrl.time.monotonic(), force=True)
+            payloads = [
+                ctrl.parse_frame(w)[4]
+                for w in state["sysex_out"]
+                if ctrl.parse_frame(w)[0] == ctrl.MSG_STRUCTURE_DIRTY
+            ]
+            self.assertEqual(len(payloads), 1)
+            summary_end = 13 + payloads[0][12]
+            return payloads[0][summary_end:]
+
+        self.assertEqual(rows_kept_flag(["Kick", "Snare", "Hat"]), b"\x01")
+        # A clone lands under its source and moves every later channel down a row.
+        self.assertEqual(rows_kept_flag(["Kick", "Kick #2", "Snare", "Hat"]), b"\x00")
+        self.assertEqual(rows_kept_flag(["Kick", "Kick #2", "Snare"]), b"\x00")
+
+        # A rename is no structural change and must not make the next one look like a move.
+        state["chan_name"][2] = "Clap"
+        ctrl._check_topology_and_playlist(ctrl.time.monotonic(), force=True)
+        self.assertEqual(rows_kept_flag(["Kick", "Kick #2", "Clap", "Hat"]), b"\x01")
+
     def test_v3_topology_guard_fx_slot_sync_hints_and_save_trigger(self):
         ctrl, state = install_fl_mocks()
         ctrl.OnInit()

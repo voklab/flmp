@@ -146,6 +146,9 @@ pub enum SysExMessage {
     StructureDirty {
         topology: TopologySummary,
         summary: String,
+        /// Every channel that was there is still on its row. Absent from older controller
+        /// scripts, which reads as false.
+        rows_kept: bool,
     },
     HintMessage {
         text: String,
@@ -508,18 +511,23 @@ impl SysExMessage {
                 p.extend_from_slice(&topo.topology_hash.to_le_bytes());
                 (SysExMsgType::Topology, p)
             }
-            SysExMessage::StructureDirty { topology, summary } => {
+            SysExMessage::StructureDirty {
+                topology,
+                summary,
+                rows_kept,
+            } => {
                 let bytes = summary.as_bytes();
                 let mut end = bytes.len().min(120);
                 while end > 0 && !summary.is_char_boundary(end) {
                     end -= 1;
                 }
-                let mut p = Vec::with_capacity(13 + end);
+                let mut p = Vec::with_capacity(14 + end);
                 p.extend_from_slice(&topology.channel_count.to_le_bytes());
                 p.extend_from_slice(&topology.fx_slot_count.to_le_bytes());
                 p.extend_from_slice(&topology.topology_hash.to_le_bytes());
                 p.push(end as u8);
                 p.extend_from_slice(&bytes[..end]);
+                p.push(u8::from(*rows_kept));
                 (SysExMsgType::StructureDirty, p)
             }
             SysExMessage::HintMessage { text } => {
@@ -657,7 +665,11 @@ impl SysExMessage {
                 let summary = std::str::from_utf8(&p[13..13 + slen])
                     .map_err(|_| SysExError::MalformedPayload("invalid utf-8 structure summary"))?
                     .to_string();
-                Ok(SysExMessage::StructureDirty { topology, summary })
+                Ok(SysExMessage::StructureDirty {
+                    topology,
+                    summary,
+                    rows_kept: p.get(13 + slen) == Some(&1),
+                })
             }
             SysExMsgType::HintMessage => {
                 if p.is_empty() {
@@ -800,6 +812,40 @@ mod tests {
         // `MSG_RECORDING_STATE` in scripts/fl_controller/device_FLMP.py.
         assert_eq!(parsed.msg_type as u8, 0x10);
         assert_eq!(SysExMessage::from_frame(&parsed).unwrap(), msg);
+    }
+
+    #[test]
+    fn structure_change_says_whether_channels_kept_their_rows() {
+        let topology = TopologySummary {
+            channel_count: 3,
+            fx_slot_count: 1,
+            topology_hash: 7,
+        };
+        let change = |rows_kept| SysExMessage::StructureDirty {
+            topology,
+            summary: "Added FL Keys".into(),
+            rows_kept,
+        };
+        let (msg_type, payload) = change(true).to_frame_parts();
+        let frame = |payload: &[u8]| SysExFrame {
+            msg_type,
+            seq: 9,
+            ack: 0,
+            flags: FLAG_NEEDS_ACK,
+            payload: payload.to_vec(),
+        };
+
+        assert_eq!(
+            SysExMessage::from_frame(&frame(&payload)).unwrap(),
+            change(true)
+        );
+
+        // A controller script from before 0.3.8 ends the payload after the summary.
+        let from_old_script = &payload[..payload.len() - 1];
+        assert_eq!(
+            SysExMessage::from_frame(&frame(from_old_script)).unwrap(),
+            change(false)
+        );
     }
 
     #[test]

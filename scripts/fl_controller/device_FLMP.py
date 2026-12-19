@@ -193,6 +193,7 @@ _last_take_sent = 0.0
 _last_topology = None  # (ch_count, fx_count, topo_hash)
 _last_channels_sig = []  # [(ch_type, orig_name), ...]
 _last_fx_sig = {}  # (track, slot) -> orig_name
+_last_channel_rows = []  # per channel row: (channels_sig entry, name, color)
 _last_topology_scan = 0.0
 _last_undo_count = None
 _pending_structure_hint = None  # str or None
@@ -528,10 +529,22 @@ def _send_topology(topo):
     _send_sysex(MSG_TOPOLOGY, payload, reliable=True)
 
 
-def _send_structure_dirty(topo, summary):
+def _channel_rows(channels_sig):
+    """Per row, what tells its channel from the others. Names and colors are no structure, so the topology leaves them out."""
+    rows = []
+    for ch, sig in enumerate(channels_sig):
+        try:
+            rows.append((sig, str(channels.getChannelName(ch, True)), int(channels.getChannelColor(ch, True))))
+        except Exception:
+            rows.append((sig, None, None))
+    return rows
+
+
+def _send_structure_dirty(topo, summary, rows_kept):
+    """`rows_kept`: every channel that was there is still on its row, so notes addressed by row still fit."""
     ch_count, fx_count, topo_hash = topo
     enc = summary.encode("utf-8")[:120].decode("utf-8", "ignore").encode("utf-8")
-    payload = struct.pack("<HHQB", ch_count, fx_count, topo_hash, len(enc)) + enc
+    payload = struct.pack("<HHQB", ch_count, fx_count, topo_hash, len(enc)) + enc + bytes((int(rows_kept),))
     _send_sysex(MSG_STRUCTURE_DIRTY, payload, reliable=True)
 
 
@@ -576,11 +589,12 @@ def _describe_topology_diff(prev_ch, new_ch, prev_fx, new_fx, fallback_hint):
 
 
 def _seed_topology_baseline():
-    global _last_topology, _last_channels_sig, _last_fx_sig, _last_undo_count, _pending_structure_hint
+    global _last_topology, _last_channels_sig, _last_fx_sig, _last_channel_rows, _last_undo_count, _pending_structure_hint
     topo, ch_sig, fx_sig = _compute_topology()
     _last_topology = topo
     _last_channels_sig = ch_sig
     _last_fx_sig = fx_sig
+    _last_channel_rows = _channel_rows(ch_sig)
     _pending_structure_hint = None
     try:
         if hasattr(general, "getUndoHistoryCount"):
@@ -591,28 +605,33 @@ def _seed_topology_baseline():
 
 
 def _check_topology_and_playlist(now, force=False):
-    global _last_topology, _last_channels_sig, _last_fx_sig, _last_topology_scan, _last_undo_count, _pending_structure_hint
+    global _last_topology, _last_channels_sig, _last_fx_sig, _last_channel_rows, _last_topology_scan, _last_undo_count, _pending_structure_hint
     if not force and (now - _last_topology_scan) < TOPOLOGY_POLL_INTERVAL_S:
         return
     _last_topology_scan = now
     topo, ch_sig, fx_sig = _compute_topology()
+    rows = _channel_rows(ch_sig)
     if _last_topology is None:
         _last_topology = topo
         _last_channels_sig = ch_sig
         _last_fx_sig = fx_sig
+        _last_channel_rows = rows
         _send_topology(topo)
         return
     if topo != _last_topology:
         summary = _describe_topology_diff(
             _last_channels_sig, ch_sig, _last_fx_sig, fx_sig, _pending_structure_hint
         )
+        rows_kept = rows[: len(_last_channel_rows)] == _last_channel_rows
         _pending_structure_hint = None
         _last_topology = topo
         _last_channels_sig = ch_sig
         _last_fx_sig = fx_sig
-        _send_structure_dirty(topo, summary)
+        _last_channel_rows = rows
+        _send_structure_dirty(topo, summary, rows_kept)
         return
     _pending_structure_hint = None
+    _last_channel_rows = rows
     # Detect Playlist clip edits / audio drops via FL Studio's official undo history hint.
     try:
         if hasattr(general, "getUndoHistoryCount") and hasattr(general, "getUndoLevelHint"):
@@ -625,7 +644,7 @@ def _check_topology_and_playlist(now, force=False):
                 hint = str(general.getUndoLevelHint(pos) or "").strip()
                 low = hint.lower()
                 if any(tok in low for tok in ("playlist", "audio clip", "drop ", "add clip", "slice clip", "consolidat")):
-                    _send_structure_dirty(topo, f"Playlist: {hint[:72]}")
+                    _send_structure_dirty(topo, f"Playlist: {hint[:72]}", True)
     except Exception:
         pass
 

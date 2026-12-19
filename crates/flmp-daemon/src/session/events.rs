@@ -155,7 +155,7 @@ impl SessionRuntime {
                 // If remote Piano Roll notes arrived while FL Studio wasn't focused, apply
                 // them in the background (with cooldown) once FL reports an active window.
                 if !matches!(self.active_net, ActiveNet::None)
-                    && self.sync_phase.is_live()
+                    && self.sync_phase.applies_notes()
                     && self.fl_version_supported
                     && focused_window >= 0
                     && self.last_presence_retry_at.elapsed() >= Duration::from_secs(3)
@@ -285,6 +285,7 @@ impl SessionRuntime {
                         {
                             self.sync_phase = SyncPhase::OutOfStep {
                                         reason: "Your plugins/channels differ from the session — load the latest update or sync your project.".into(),
+                                        session_rows_intact: false,
                                     };
                             let mut v = self.view.lock().unwrap();
                             v.sync_phase = self.sync_phase.clone();
@@ -294,7 +295,11 @@ impl SessionRuntime {
                     ActiveNet::None => {}
                 }
             }
-            BridgeEvent::LocalStructureDirty { topology, summary } => {
+            BridgeEvent::LocalStructureDirty {
+                topology,
+                summary,
+                rows_kept,
+            } => {
                 self.local_topology = Some(topology);
                 if matches!(self.active_net, ActiveNet::None) || !self.fl_version_supported {
                     return;
@@ -331,9 +336,9 @@ impl SessionRuntime {
                 let reason = format!(
                     "{summary} — click Sync New Sounds (or {shortcut}) so everyone gets it"
                 );
-                self.sync_phase = SyncPhase::OutOfStep {
-                    reason: reason.clone(),
-                };
+                self.sync_phase = self
+                    .sync_phase
+                    .after_local_change(reason.clone(), rows_kept);
                 // Schedule background change-triggered auto-sync (~3 s debounce) so bursts of
                 // sample/plugin drops coalesce into one clean save without clashing on rows.
                 let auto_on = {
@@ -393,6 +398,7 @@ impl SessionRuntime {
                     } else {
                         self.sync_phase = SyncPhase::OutOfStep {
                                     reason: "Project reload was cancelled or failed in FL Studio — live sync stays paused until loaded.".into(),
+                                    session_rows_intact: false,
                                 };
                         let mut v = self.view.lock().unwrap();
                         v.sync_phase = self.sync_phase.clone();
@@ -514,6 +520,7 @@ impl SessionRuntime {
                             "{who} {} — wait for their update before adding plugins",
                             notice.summary.to_lowercase()
                         ),
+                        session_rows_intact: false,
                     };
                     self.view.lock().unwrap().sync_phase = self.sync_phase.clone();
                 }
@@ -630,6 +637,7 @@ impl SessionRuntime {
                         reason: format!(
                             "New project update \"{summary}\" arrived — click Load Update to get in step"
                         ),
+                        session_rows_intact: false,
                     };
                     self.view.lock().unwrap().sync_phase = self.sync_phase.clone();
                     if let Some(b) = &self.bridge {
@@ -656,6 +664,7 @@ impl SessionRuntime {
                     self.enter_generation(project_generation, head_checkpoint_hash);
                     self.sync_phase = SyncPhase::OutOfStep {
                         reason: "A collaborator saved just before you — click Load Update to stay on the same beat (your local save is still safely on disk).".into(),
+                        session_rows_intact: false,
                     };
                     {
                         let mut v = self.view.lock().unwrap();
@@ -834,6 +843,7 @@ impl SessionRuntime {
                             "{who} {} — wait for their update before adding plugins",
                             notice.summary.to_lowercase()
                         ),
+                        session_rows_intact: false,
                     };
                     self.view.lock().unwrap().sync_phase = self.sync_phase.clone();
                 }
@@ -889,6 +899,7 @@ impl SessionRuntime {
                     {
                         self.sync_phase = SyncPhase::OutOfStep {
                             reason: "A newer project update is ready — click Load Update to get back in step.".into(),
+                            session_rows_intact: false,
                         };
                         self.view.lock().unwrap().sync_phase = self.sync_phase.clone();
                     }
@@ -903,7 +914,7 @@ impl SessionRuntime {
                         (batch.pattern, batch.channel),
                         normalize_notes_for_diff(&batch.notes),
                     );
-                    if !self.sync_phase.is_live() || !self.fl_version_supported {
+                    if !self.sync_phase.applies_notes() || !self.fl_version_supported {
                         let key = (batch.pattern, batch.channel);
                         let mut v = self.view.lock().unwrap();
                         if v.pending_notes.len() < MAX_PENDING_NOTE_PATTERNS
@@ -1050,6 +1061,7 @@ impl SessionRuntime {
                     self.sync_phase = SyncPhase::OutOfStep {
                         reason: "Out of step with the session — click Load Update to reconnect."
                             .into(),
+                        session_rows_intact: false,
                     };
                     self.view.lock().unwrap().sync_phase = self.sync_phase.clone();
                 }

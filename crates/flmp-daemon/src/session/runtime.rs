@@ -206,6 +206,7 @@ impl SessionRuntime {
             self.loading_started_at = None;
             self.sync_phase = SyncPhase::OutOfStep {
                             reason: "Still waiting for FL Studio to finish loading — if FL showed a 'Save changes?' dialog, confirm it or click 'Already open in FL'.".into(),
+                            session_rows_intact: false,
                         };
             let mut v = self.view.lock().unwrap();
             v.sync_phase = self.sync_phase.clone();
