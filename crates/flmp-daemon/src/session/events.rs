@@ -18,6 +18,7 @@ impl SessionRuntime {
                 {
                     let mut v = self.view.lock().unwrap();
                     v.fl_connected = true;
+                    v.fl_restart = FlRestart::NotNeeded;
                     v.fl_version = Some(fl_version.clone());
                     v.fl_channels = channel_count;
                     v.fl_mixer_tracks = mixer_track_count;

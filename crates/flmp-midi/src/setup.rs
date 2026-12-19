@@ -915,6 +915,75 @@ pub fn is_fl_studio_running() -> bool {
     }
 }
 
+/// Ask a running FL Studio to quit the way its own Quit does, so it can still ask about
+/// unsaved changes. Returns once the request is sent, not once FL Studio has exited.
+pub fn request_fl_studio_quit() -> Result<(), MidiBridgeError> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::{Command, Stdio};
+        // Without `ignoring application responses` osascript blocks while FL Studio shows its
+        // save dialog.
+        let mut child = Command::new("osascript")
+            .args([
+                "-e",
+                "ignoring application responses",
+                "-e",
+                "tell application id \"com.image-line.flstudio\" to quit",
+                "-e",
+                "end ignoring",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| MidiBridgeError::Setup(format!("failed to run osascript: {e}")))?;
+        match wait_status_bounded(&mut child, std::time::Duration::from_secs(5)) {
+            Some(status) if status.success() => Ok(()),
+            _ => Err(MidiBridgeError::Setup(
+                "FL Studio did not take the quit request".into(),
+            )),
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn FindWindowW(
+                lp_class_name: *const u16,
+                lp_window_name: *const u16,
+            ) -> *mut core::ffi::c_void;
+            fn PostMessageW(
+                hwnd: *mut core::ffi::c_void,
+                msg: u32,
+                wparam: usize,
+                lparam: isize,
+            ) -> i32;
+        }
+        const WM_CLOSE: u32 = 0x0010;
+        let mut class_utf16: Vec<u16> = "TFruityLoopsMainForm".encode_utf16().collect();
+        class_utf16.push(0);
+        // SAFETY: the class name is a NUL-terminated UTF-16 buffer that outlives both calls,
+        // and the window handle is checked for null before it is used.
+        let posted = unsafe {
+            let hwnd = FindWindowW(class_utf16.as_ptr(), std::ptr::null());
+            !hwnd.is_null() && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0
+        };
+        if posted {
+            Ok(())
+        } else {
+            Err(MidiBridgeError::Setup(
+                "FL Studio's main window was not found".into(),
+            ))
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Err(MidiBridgeError::Setup(
+            "quitting FL Studio is not supported on this platform".into(),
+        ))
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn wait_status_bounded(
     child: &mut std::process::Child,

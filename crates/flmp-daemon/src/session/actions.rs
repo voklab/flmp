@@ -34,11 +34,15 @@ impl SessionRuntime {
                         }
                         let mut v = self.view.lock().unwrap();
                         v.error_banner = None;
-                        v.status_banner = Some(if rep.fl_was_running {
-                            "FL Studio bridge installed. Restart FL Studio once to finish connecting.".into()
+                        if rep.fl_was_running {
+                            v.fl_restart = FlRestart::Needed;
+                            v.status_banner = None;
                         } else {
-                            "FL Studio bridge ready! Open FL Studio to start collaborating.".into()
-                        });
+                            v.status_banner = Some(
+                                "FL Studio bridge ready! Open FL Studio to start collaborating."
+                                    .into(),
+                            );
+                        }
                         v.push_log("FL Studio sync bridge configured.");
                     }
                     Err(err) => {
@@ -53,6 +57,61 @@ impl SessionRuntime {
                     self.bridge.is_some() && !self.bridge_is_mock,
                 );
                 (self.repaint)();
+            }
+            UiAction::RestartFlStudio => {
+                let fl_pref = {
+                    let mut v = self.view.lock().unwrap();
+                    if v.fl_restart == FlRestart::Restarting {
+                        return;
+                    }
+                    v.fl_restart = FlRestart::Restarting;
+                    v.error_banner = None;
+                    v.prefs.fl_studio_path.clone()
+                };
+                (self.repaint)();
+                let view_c = self.view.clone();
+                let dp = self.daemon_port.clone();
+                let fp = self.fl_port.clone();
+                let repaint_c = self.repaint.clone();
+                let live = self.bridge.is_some() && !self.bridge_is_mock;
+                tokio::task::spawn_blocking(move || {
+                    let outcome = restart_fl_studio(
+                        FL_QUIT_WAIT_POLLS,
+                        is_fl_studio_running,
+                        || request_fl_studio_quit().map_err(|e| e.to_string()),
+                        || std::thread::sleep(FL_QUIT_POLL_INTERVAL),
+                        || {
+                            let fl_path = fl_pref
+                                .or_else(detect_fl_studio_path)
+                                .ok_or("Locate FL Studio first using Scan or Browse.")?;
+                            install_and_provision(None, Some(&dp), Some(&fp), true)
+                                .map_err(|e| e.to_string())?;
+                            launch_fl_studio(&fl_path, None).map_err(|e| e.to_string())
+                        },
+                    );
+                    {
+                        let mut v = view_c.lock().unwrap();
+                        match outcome {
+                            FlRestartOutcome::Relaunched => {
+                                v.fl_restart = FlRestart::NotNeeded;
+                                v.status_banner = Some("Opening FL Studio...".into());
+                            }
+                            FlRestartOutcome::StillOpen => v.fl_restart = FlRestart::StillOpen,
+                            FlRestartOutcome::QuitFailed(err) => {
+                                v.fl_restart = FlRestart::Needed;
+                                v.error_banner = Some(format!(
+                                    "Could not close FL Studio: {err}. Close it yourself, then open it again."
+                                ));
+                            }
+                            FlRestartOutcome::LaunchFailed(err) => {
+                                v.fl_restart = FlRestart::NotNeeded;
+                                v.error_banner = Some(format!("Could not open FL Studio: {err}"));
+                            }
+                        }
+                    }
+                    refresh_local_status(&view_c, &dp, &fp, live);
+                    repaint_c();
+                });
             }
             UiAction::UpdateProfile {
                 user_name,

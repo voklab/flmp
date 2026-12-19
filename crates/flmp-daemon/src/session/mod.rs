@@ -25,7 +25,8 @@ use flmp_midi::setup::{
     default_fl_user_data_dir, detect_fl_studio_path, detect_installed_fl_version,
     find_fl_starter_template, fl_display_name, focus_fl_studio, install_and_provision,
     is_fl_studio_running, is_mouse_button_down, launch_fl_studio, normalize_fl_install_path,
-    piano_roll_scripts_dir, reveal_in_file_manager, validate_midi_port_name,
+    piano_roll_scripts_dir, request_fl_studio_quit, reveal_in_file_manager,
+    validate_midi_port_name,
 };
 use flmp_net::{
     ClientCommand, ClientConfig, ClientEvent, HostCommand, HostConfig, HostEvent, InviteTicket,
@@ -219,6 +220,18 @@ pub struct AssetUiEntry {
     pub materialized_path: Option<PathBuf>,
 }
 
+/// Whether FL Studio has to be restarted to pick up a bridge installed while it was open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FlRestart {
+    #[default]
+    NotNeeded,
+    Needed,
+    /// Asked to quit; waiting for it to exit before starting it again.
+    Restarting,
+    /// The wait ran out with FL Studio still open, for example on its save dialog.
+    StillOpen,
+}
+
 /// Read-only snapshot rendered by `egui` with zero background polling cost.
 #[derive(Debug, Clone)]
 pub struct SessionView {
@@ -227,6 +240,7 @@ pub struct SessionView {
     pub loopback_ready: bool,
     pub fl_running: bool,
     pub fl_connected: bool,
+    pub fl_restart: FlRestart,
     /// FL Studio last reported recording a take: record is armed and the transport runs or
     /// counts in. Only meaningful while `fl_connected`.
     pub fl_recording: bool,
@@ -280,6 +294,7 @@ impl Default for SessionView {
             loopback_ready: false,
             fl_running: false,
             fl_connected: false,
+            fl_restart: FlRestart::NotNeeded,
             fl_recording: false,
             fl_version: None,
             fl_channels: 0,
@@ -479,6 +494,7 @@ enum AutoSyncStep {
 pub enum UiAction {
     RefreshStatus,
     RunSetup,
+    RestartFlStudio,
     UpdateProfile {
         user_name: String,
         color_idx: usize,
@@ -1081,5 +1097,60 @@ mod tests {
             "FLMP version mismatch".into(),
         ));
         assert!(rejected.contains("FLMP version mismatch"));
+    }
+
+    /// Runs a restart against an FL Studio that reports running for the first `open_checks`
+    /// checks. Returns the outcome with how often it was asked to quit and was launched.
+    fn restart_with(
+        open_checks: u32,
+        quit_result: Result<(), String>,
+    ) -> (FlRestartOutcome, u32, u32) {
+        use std::cell::Cell;
+        let (checks, quits, launches) = (Cell::new(0), Cell::new(0), Cell::new(0));
+        let still_open = Cell::new(false);
+        let outcome = restart_fl_studio(
+            4,
+            || {
+                checks.set(checks.get() + 1);
+                still_open.set(checks.get() <= open_checks);
+                still_open.get()
+            },
+            || {
+                quits.set(quits.get() + 1);
+                quit_result
+            },
+            || {},
+            || {
+                assert!(!still_open.get(), "launched beside an open FL Studio");
+                launches.set(launches.get() + 1);
+                Ok(())
+            },
+        );
+        (outcome, quits.get(), launches.get())
+    }
+
+    #[test]
+    fn fl_studio_restart_launches_only_after_the_old_one_has_exited() {
+        assert_eq!(
+            restart_with(3, Ok(())),
+            (FlRestartOutcome::Relaunched, 1, 1)
+        );
+        // Already closed: nothing to quit, it is just opened.
+        assert_eq!(
+            restart_with(0, Ok(())),
+            (FlRestartOutcome::Relaunched, 0, 1)
+        );
+    }
+
+    #[test]
+    fn fl_studio_restart_gives_up_without_forcing_when_it_stays_open() {
+        assert_eq!(
+            restart_with(u32::MAX, Ok(())),
+            (FlRestartOutcome::StillOpen, 1, 0)
+        );
+        assert_eq!(
+            restart_with(u32::MAX, Err("refused".into())),
+            (FlRestartOutcome::QuitFailed("refused".into()), 1, 0)
+        );
     }
 }

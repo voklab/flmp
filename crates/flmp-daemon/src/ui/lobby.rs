@@ -102,6 +102,44 @@ impl FlmpApp {
                 });
             }
 
+            let restart_row = match snap.fl_restart {
+                FlRestart::Restarting => Some((
+                    "Restarting FL Studio...",
+                    "If it asks about unsaved changes, answer it there.",
+                )),
+                FlRestart::Needed if snap.fl_running => Some((
+                    "Restart FL Studio to finish connecting",
+                    "It asks about unsaved changes before it closes.",
+                )),
+                FlRestart::StillOpen if snap.fl_running => Some((
+                    "FL Studio is still open",
+                    "Close it or answer its question, then restart.",
+                )),
+                _ => None,
+            };
+            if let Some((title, detail)) = restart_row {
+                ui.add_space(6.0);
+                inset_row(ui, |ui| {
+                    let right_w = compact_buttons_width(ui, &["Restart now"]);
+                    responsive_split_row(
+                        ui,
+                        right_w,
+                        110.0,
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            wrapped_label(ui, RichText::new(title).size(12.0).color(DOT_AMBER));
+                            wrapped_label(ui, RichText::new(detail).size(11.0).color(TEXT_MUTED));
+                        },
+                        |ui, _rtl| {
+                            let idle = snap.fl_restart != FlRestart::Restarting;
+                            if accent_compact_button(ui, "Restart now", idle).clicked() {
+                                self.controller.send(UiAction::RestartFlStudio);
+                            }
+                        },
+                    );
+                });
+            }
+
             ui.add_space(6.0);
 
             // Active `.flp` project row

@@ -6,7 +6,7 @@
 use crate::icon::{build_window_icon, load_header_logo_texture, paint_header_logo};
 use crate::prefs::{CachedSession, SessionOnlineState};
 use crate::session::{
-    AssetUiEntry, SessionController, SessionMode, SessionView, SyncPhase, UiAction,
+    AssetUiEntry, FlRestart, SessionController, SessionMode, SessionView, SyncPhase, UiAction,
 };
 use crate::updater::{UpdateState, open_url_in_browser};
 use eframe::egui::{

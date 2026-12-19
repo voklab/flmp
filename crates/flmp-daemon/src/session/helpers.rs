@@ -204,6 +204,46 @@ pub(super) fn refresh_local_status(
     changed
 }
 
+pub(super) const FL_QUIT_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// About a minute, so the user has time to answer FL Studio's save dialog.
+pub(super) const FL_QUIT_WAIT_POLLS: u32 = 120;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum FlRestartOutcome {
+    Relaunched,
+    StillOpen,
+    QuitFailed(String),
+    LaunchFailed(String),
+}
+
+/// Restarts FL Studio without ever forcing it: `request_quit` is the only thing sent to a
+/// running FL Studio, and `launch` runs only once `is_running` has reported that it exited,
+/// so a second FL Studio is never started beside the first.
+pub(super) fn restart_fl_studio(
+    polls: u32,
+    mut is_running: impl FnMut() -> bool,
+    request_quit: impl FnOnce() -> Result<(), String>,
+    mut wait: impl FnMut(),
+    launch: impl FnOnce() -> Result<(), String>,
+) -> FlRestartOutcome {
+    if is_running() {
+        if let Err(err) = request_quit() {
+            return FlRestartOutcome::QuitFailed(err);
+        }
+        let exited = (0..polls).any(|_| {
+            wait();
+            !is_running()
+        });
+        if !exited {
+            return FlRestartOutcome::StillOpen;
+        }
+    }
+    match launch() {
+        Ok(()) => FlRestartOutcome::Relaunched,
+        Err(err) => FlRestartOutcome::LaunchFailed(err),
+    }
+}
+
 pub(super) fn clear_quarantined_checkpoints(
     view: &Arc<Mutex<SessionView>>,
     ckpt_store: &CheckpointStore,
