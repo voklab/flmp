@@ -216,12 +216,24 @@ impl FlmpApp {
                             .file_name()
                             .and_then(|n| n.to_str())
                             .unwrap_or("beat.flp");
-                        if ghost_pill_button(ui, label)
-                            .on_hover_text(rpath.display().to_string())
-                            .clicked()
-                        {
-                            self.apply_selected_project(Some(rpath));
-                        }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            if ghost_pill_button(ui, label)
+                                .on_hover_text(rpath.display().to_string())
+                                .clicked()
+                            {
+                                self.apply_selected_project(Some(rpath.clone()));
+                            }
+                            if ghost_pill_button(ui, "×")
+                                .on_hover_text(format!(
+                                    "Remove {label} from this list (the file stays on disk)"
+                                ))
+                                .clicked()
+                            {
+                                self.controller
+                                    .send(UiAction::RemoveRecentProject(rpath.clone()));
+                            }
+                        });
                     }
                 });
             }
@@ -555,6 +567,14 @@ impl FlmpApp {
         snap: &SessionView,
         sess: &CachedSession,
     ) {
+        if self
+            .renaming_session
+            .as_ref()
+            .is_some_and(|rename| rename.id == sess.id)
+        {
+            self.render_session_rename_row(ui);
+            return;
+        }
         inset_row(ui, |ui| {
             let state = snap
                 .session_online
@@ -569,7 +589,7 @@ impl FlmpApp {
                 }
             };
             let right_w = if sess.was_host {
-                compact_buttons_width(ui, &["Resume", "×"])
+                compact_buttons_width(ui, &["Resume", "Rename", "×"])
             } else {
                 compact_buttons_width(ui, &["Rejoin", "×"])
                     + measure_text_width(ui, status_text, 11.5, false)
@@ -614,6 +634,12 @@ impl FlmpApp {
                     }
 
                     if sess.was_host {
+                        let rename_clicked = |ui: &mut egui::Ui| {
+                            ghost_compact_button(ui, "Rename")
+                                .on_hover_text("Change the name your collaborators see")
+                                .clicked()
+                        };
+                        let mut rename = rtl && rename_clicked(ui);
                         if accent_compact_button(ui, "Resume", true)
                             .on_hover_text("Re-open this hosted session with the same invite link")
                             .clicked()
@@ -634,6 +660,14 @@ impl FlmpApp {
                                 mock_fl: false,
                                 project_path: proj,
                                 resume_session: Some(Box::new(sess.clone())),
+                            });
+                        }
+                        rename |= !rtl && rename_clicked(ui);
+                        if rename {
+                            self.renaming_session = Some(SessionRename {
+                                id: sess.id.clone(),
+                                name: sess.session_name.clone(),
+                                focus_field: true,
                             });
                         }
                     } else if rtl {
@@ -676,5 +710,53 @@ impl FlmpApp {
                 },
             );
         });
+    }
+
+    fn render_session_rename_row(&mut self, ui: &mut egui::Ui) {
+        let Some(mut rename) = self.renaming_session.take() else {
+            return;
+        };
+        let has_name = !rename.name.trim().is_empty();
+        let (mut entered, mut save, mut cancel) = (false, false, false);
+        inset_row(ui, |ui| {
+            let right_w = compact_buttons_width(ui, &["Save", "Cancel"]);
+            responsive_split_row(
+                ui,
+                right_w,
+                95.0,
+                |ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut rename.name)
+                            .hint_text("Session name")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if rename.focus_field {
+                        field.request_focus();
+                        rename.focus_field = false;
+                    }
+                    entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                },
+                |ui, rtl| {
+                    if rtl {
+                        cancel = ghost_compact_button(ui, "Cancel").clicked();
+                    }
+                    save = accent_compact_button(ui, "Save", has_name).clicked();
+                    if !rtl {
+                        cancel = ghost_compact_button(ui, "Cancel").clicked();
+                    }
+                },
+            );
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if save || entered {
+            self.controller.send(UiAction::RenamePreviousSession {
+                id: rename.id,
+                name: rename.name,
+            });
+        } else if !cancel {
+            self.renaming_session = Some(rename);
+        }
     }
 }

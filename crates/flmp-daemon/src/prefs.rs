@@ -4,6 +4,7 @@ use flmp_midi::setup::{
     detect_fl_studio_path, normalize_fl_install_path, scan_recent_flp_projects,
 };
 use flmp_net::HostCredentials;
+use flmp_protocol::sanitize_display_name;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -68,6 +69,10 @@ pub struct UserPrefs {
     pub selected_project: Option<PathBuf>,
     #[serde(default)]
     pub recent_projects: Vec<PathBuf>,
+    /// Set once the user removes a recent project. FLMP then stops suggesting projects
+    /// from FL Studio's folder, so a removed one does not come back.
+    #[serde(default)]
+    pub recent_projects_curated: bool,
     #[serde(default)]
     pub previous_sessions: Vec<CachedSession>,
     /// The FLMP version whose "What's new" notice this user has closed.
@@ -84,6 +89,7 @@ impl Default for UserPrefs {
             fl_studio_path: None,
             selected_project: None,
             recent_projects: Vec::new(),
+            recent_projects_curated: false,
             previous_sessions: Vec::new(),
             last_seen_version: None,
         }
@@ -135,13 +141,19 @@ impl UserPrefs {
             self.selected_project = None;
         }
         self.recent_projects.retain(|p| p.is_file());
-        if self.recent_projects.is_empty() {
-            for discovered in scan_recent_flp_projects(4) {
-                if !self.recent_projects.contains(&discovered) {
-                    self.recent_projects.push(discovered);
-                }
-            }
+        if self.wants_project_suggestions() {
+            self.recent_projects = scan_recent_flp_projects(4);
         }
+    }
+
+    fn wants_project_suggestions(&self) -> bool {
+        self.recent_projects.is_empty() && !self.recent_projects_curated
+    }
+
+    /// Takes a project off the recent list. The file on disk is not touched.
+    pub fn remove_recent_project(&mut self, project: &Path) {
+        self.recent_projects.retain(|p| p != project);
+        self.recent_projects_curated = true;
     }
 
     pub fn save(&self, data_root: &Path) {
@@ -196,6 +208,21 @@ impl UserPrefs {
 
     pub fn remove_session(&mut self, id: &str) {
         self.previous_sessions.retain(|s| s.id != id);
+    }
+
+    /// Renames a session this user hosts. A joined session keeps the name its host gave it.
+    pub fn rename_session(&mut self, id: &str, name: &str) {
+        let name = sanitize_display_name(name, 64);
+        if name.is_empty() {
+            return;
+        }
+        if let Some(session) = self
+            .previous_sessions
+            .iter_mut()
+            .find(|s| s.id == id && s.was_host)
+        {
+            session.session_name = name;
+        }
     }
 }
 
@@ -285,5 +312,53 @@ mod tests {
         assert_eq!(loaded.previous_sessions[0].session_name, "Night Drive");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removed_recent_projects_are_not_suggested_again() {
+        let (kept, removed) = (PathBuf::from("Song.flp"), PathBuf::from("Test.flp"));
+        let mut prefs = UserPrefs::default();
+        assert!(prefs.wants_project_suggestions());
+        prefs.recent_projects = vec![kept.clone(), removed.clone()];
+
+        prefs.remove_recent_project(&removed);
+        assert_eq!(prefs.recent_projects, vec![kept.clone()]);
+
+        prefs.remove_recent_project(&kept);
+        assert!(prefs.recent_projects.is_empty());
+        assert!(!prefs.wants_project_suggestions());
+    }
+
+    #[test]
+    fn only_a_session_you_host_can_be_renamed() {
+        let session = |id: &str, was_host| CachedSession {
+            id: id.into(),
+            session_name: "Test 3".into(),
+            was_host,
+            host_name: "Alice".into(),
+            project_path: None,
+            invite_ticket: None,
+            host_credentials: None,
+            journal_path: None,
+            internet_mode: true,
+            last_active_unix_s: 100,
+        };
+        let mut prefs = UserPrefs::default();
+        prefs.upsert_session(session("mine", true));
+        prefs.upsert_session(session("theirs", false));
+        let name_of = |prefs: &UserPrefs, id: &str| {
+            let found = prefs.previous_sessions.iter().find(|s| s.id == id);
+            found.map(|s| s.session_name.clone())
+        };
+
+        prefs.rename_session("mine", "  Night Drive  ");
+        assert_eq!(name_of(&prefs, "mine").as_deref(), Some("Night Drive"));
+
+        prefs.rename_session("mine", "   ");
+        assert_eq!(name_of(&prefs, "mine").as_deref(), Some("Night Drive"));
+
+        // A joined session shows the name its host gave it.
+        prefs.rename_session("theirs", "Mine now");
+        assert_eq!(name_of(&prefs, "theirs").as_deref(), Some("Test 3"));
     }
 }

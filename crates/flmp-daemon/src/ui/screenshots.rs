@@ -27,6 +27,7 @@ pub fn capture_doc_screenshots(out_dir: &Path) -> anyhow::Result<()> {
                 PathBuf::from("808_Sketch.flp"),
                 PathBuf::from("Neon_Chords.flp"),
             ],
+            recent_projects_curated: false,
             previous_sessions: vec![
                 CachedSession {
                     id: "sess_maya".into(),

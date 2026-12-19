@@ -148,6 +148,13 @@ fn apply_liquid_glass_theme(ctx: &egui::Context) {
     ctx.set_global_style(style);
 }
 
+/// A hosted session being renamed in "Previous Sessions".
+struct SessionRename {
+    id: String,
+    name: String,
+    focus_field: bool,
+}
+
 struct FlmpApp {
     controller: SessionController,
     header_logo: egui::TextureHandle,
@@ -165,6 +172,7 @@ struct FlmpApp {
     session_name: String,
     auto_named_from: Option<String>,
     join_ticket: String,
+    renaming_session: Option<SessionRename>,
     dismissed_update_sha: Option<String>,
     confirming_revert: bool,
     confirming_leave: bool,
@@ -205,6 +213,7 @@ impl FlmpApp {
             session_name,
             auto_named_from: initial_stem,
             join_ticket: String::new(),
+            renaming_session: None,
             dismissed_update_sha: None,
             confirming_revert: false,
             confirming_leave: false,

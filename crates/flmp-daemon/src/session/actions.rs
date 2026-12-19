@@ -191,6 +191,18 @@ impl SessionRuntime {
                 v.prefs.save(&self.data_root);
                 (self.repaint)();
             }
+            UiAction::RenamePreviousSession { id, name } => {
+                let mut v = self.view.lock().unwrap();
+                v.prefs.rename_session(&id, &name);
+                v.prefs.save(&self.data_root);
+                (self.repaint)();
+            }
+            UiAction::RemoveRecentProject(project) => {
+                let mut v = self.view.lock().unwrap();
+                v.prefs.remove_recent_project(&project);
+                v.prefs.save(&self.data_root);
+                (self.repaint)();
+            }
             UiAction::RevealSamplesFolder => {
                 let dir = samples_output_dir();
                 let _ = std::fs::create_dir_all(&dir);

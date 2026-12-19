@@ -462,6 +462,11 @@ pub enum UiAction {
     SelectProject(Option<PathBuf>),
     ProbePreviousSessions,
     RemovePreviousSession(String),
+    RenamePreviousSession {
+        id: String,
+        name: String,
+    },
+    RemoveRecentProject(PathBuf),
     RevealSamplesFolder,
     CheckForUpdates,
     RunAutoUpdate,
