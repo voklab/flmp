@@ -254,34 +254,18 @@ impl FlmpApp {
                             .file_name()
                             .and_then(|n| n.to_str())
                             .unwrap_or("beat.flp");
-                        // A chip and its remove button wrap as one piece. The row can only do
-                        // that for a piece whose width it knows before placing it.
-                        let pill_padding = ui.spacing().button_padding.x * 2.0;
-                        let pill_w =
-                            |text| measure_text_width(ui, text, 11.0, false) + pill_padding;
-                        let pair_w = (pill_w(label) + 3.0 + pill_w("×")).min(ui.max_rect().width());
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(pair_w, ui.spacing().interact_size.y),
-                            Layout::right_to_left(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                if ghost_pill_button(ui, "×")
-                                    .on_hover_text(format!(
-                                        "Remove {label} from this list (the file stays on disk)"
-                                    ))
-                                    .clicked()
-                                {
-                                    self.controller
-                                        .send(UiAction::RemoveRecentProject(rpath.clone()));
-                                }
-                                if ghost_pill_button(ui, label)
-                                    .on_hover_text(rpath.display().to_string())
-                                    .clicked()
-                                {
-                                    self.apply_selected_project(Some(rpath.clone()));
-                                }
-                            },
-                        );
+                        match removable_pill(
+                            ui,
+                            label,
+                            &rpath.display().to_string(),
+                            &format!("Remove {label} from this list (the file stays on disk)"),
+                        ) {
+                            Some(PillClick::Label) => self.apply_selected_project(Some(rpath)),
+                            Some(PillClick::Remove) => {
+                                self.controller.send(UiAction::RemoveRecentProject(rpath));
+                            }
+                            None => {}
+                        }
                     }
                 });
             }

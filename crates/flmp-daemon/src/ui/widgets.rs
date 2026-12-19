@@ -1005,32 +1005,113 @@ pub(super) fn ghost_compact_button(ui: &mut egui::Ui, label: &str) -> egui::Resp
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-pub(super) fn ghost_pill_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(label).size(11.0).color(TEXT_SECONDARY))
-        .truncate()
-        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 10))
-        .stroke(Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 18),
-        ))
-        .corner_radius(CornerRadius::same(99))
-        .min_size(Vec2::new(0.0, 22.0));
-    let resp = ui.add(btn);
-    let hov_t = ui
+/// What was clicked in a [`removable_pill`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PillClick {
+    Label,
+    Remove,
+}
+
+/// One pill holding a clickable label and, at its right end, a small "×". The pill has a known
+/// width before it is placed, so a wrapping row moves it to the next line as one piece.
+pub(super) fn removable_pill(
+    ui: &mut egui::Ui,
+    label: &str,
+    label_hint: &str,
+    remove_hint: &str,
+) -> Option<PillClick> {
+    const HEIGHT: f32 = 22.0;
+    const ICON: f32 = 18.0;
+    let pad_left = ui.spacing().button_padding.x;
+    let fixed_w = pad_left + 2.0 + ICON + 2.0;
+    let galley = egui::WidgetText::from(RichText::new(label).size(11.0).color(TEXT_SECONDARY))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (ui.max_rect().width() - fixed_w).max(ICON),
+            egui::TextStyle::Button,
+        );
+    let (rect, pill_resp) =
+        ui.allocate_exact_size(Vec2::new(galley.size().x + fixed_w, HEIGHT), Sense::hover());
+    let icon_rect = egui::Rect::from_center_size(
+        Pos2::new(rect.right() - 2.0 - ICON / 2.0, rect.center().y),
+        Vec2::splat(ICON),
+    );
+    let label_rect = rect.with_max_x(icon_rect.left());
+    let id = pill_resp.id;
+    let label_resp = ui
+        .interact(label_rect, id.with("label"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label_hint);
+    let remove_resp = ui
+        .interact(icon_rect, id.with("remove"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(remove_hint);
+
+    let painter = ui.painter();
+    let round = CornerRadius::same(99);
+    painter.rect_filled(
+        rect,
+        round,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+    );
+    painter.rect_stroke(
+        rect,
+        round,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+        egui::StrokeKind::Inside,
+    );
+    let label_hov = ui
         .ctx()
-        .animate_bool_responsive(resp.id.with("hov"), resp.hovered());
-    if hov_t > 0.01 {
-        ui.painter().rect_stroke(
-            resp.rect,
-            CornerRadius::same(99),
+        .animate_bool_responsive(id.with("label_hov"), label_resp.hovered());
+    if label_hov > 0.01 {
+        painter.rect_stroke(
+            rect,
+            round,
             Stroke::new(
                 1.0,
-                Color32::from_rgba_unmultiplied(52, 211, 153, (70.0 * hov_t) as u8),
+                Color32::from_rgba_unmultiplied(52, 211, 153, (70.0 * label_hov) as u8),
             ),
             egui::StrokeKind::Inside,
         );
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let remove_hov = ui
+        .ctx()
+        .animate_bool_responsive(id.with("remove_hov"), remove_resp.hovered());
+    if remove_hov > 0.01 {
+        painter.circle_filled(
+            icon_rect.center(),
+            ICON / 2.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, (26.0 * remove_hov) as u8),
+        );
+    }
+    painter.galley(
+        Pos2::new(
+            rect.left() + pad_left,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        TEXT_SECONDARY,
+    );
+    painter.text(
+        icon_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "×",
+        egui::FontId::proportional(12.0),
+        if remove_resp.hovered() {
+            TEXT_PRIMARY
+        } else {
+            TEXT_MUTED
+        },
+    );
+
+    if remove_resp.clicked() {
+        Some(PillClick::Remove)
+    } else if label_resp.clicked() {
+        Some(PillClick::Label)
+    } else {
+        None
+    }
 }
 
 pub(super) fn truncated_label(ui: &mut egui::Ui, text: RichText) -> egui::Response {
