@@ -3,6 +3,15 @@
 The FLMP app shows this list under "What's new". Each release is a `## <version>` heading
 followed by `- ` bullets, newest first.
 
+## 0.3.8
+- Added: remove a project from the "Recent" list and rename a session you host, right in the lobby. Removing never touches the file on disk.
+- Added: a received update waits while FL Studio records a take and loads when the take ends.
+- Added: a "Beta" label next to the version, and a list of known limits in the README and on the website.
+- Fixed: a ready update no longer stays unloaded while Piano Roll notes are waiting.
+- Fixed: an update is no longer lost when an older one finishes transferring after it.
+- Fixed: Piano Roll notes that arrive while your new plugin or sample is not shared yet no longer hold up the share.
+- Fixed: a save held for later is dropped when you leave the session or turn Auto-Sync off.
+
 ## 0.3.7
 - Added: FL Studio's hint bar says where a collaborator moved to, for example "Alex: Piano Roll • Verse • Serum 2".
 - Added: this "What's new" list. It opens once after an update and from the button at the bottom of the app.

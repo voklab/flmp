@@ -1,5 +1,5 @@
 cask "flmp" do
-  version "0.3.7"
+  version "0.3.8"
   sha256 :no_check # Prefer the SHA-256-pinned flmp.rb attached to each GitHub Release
 
   url "https://github.com/voklab/flmp/releases/download/v#{version}/FLMP-v#{version}-macos-arm64.dmg"
