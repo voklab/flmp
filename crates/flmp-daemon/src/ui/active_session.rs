@@ -49,16 +49,21 @@ impl FlmpApp {
                 leave_w,
                 120.0,
                 |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        truncated_label(
-                            ui,
-                            RichText::new(session_name)
-                                .strong()
-                                .size(17.0)
-                                .color(TEXT_PRIMARY),
-                        );
-                        status_pill(ui, ACCENT_EMERALD, role_label);
-                    });
+                    // The row is as high as the pill from the start, so the name centers on it.
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), status_pill_height(ui)),
+                        Layout::left_to_right(Align::Center).with_main_wrap(true),
+                        |ui| {
+                            truncated_label(
+                                ui,
+                                RichText::new(session_name)
+                                    .strong()
+                                    .size(17.0)
+                                    .color(TEXT_PRIMARY),
+                            );
+                            status_pill(ui, ACCENT_EMERALD, role_label);
+                        },
+                    );
                 },
                 |ui, rtl| {
                     if self.confirming_leave {

@@ -628,6 +628,13 @@ pub(super) fn section_heading(ui: &mut egui::Ui, title: &str, subtitle: Option<&
     }
 }
 
+const STATUS_PILL_MARGIN_Y: i8 = 4;
+
+/// Height of a [`status_pill`], for rows that center other items on it.
+pub(super) fn status_pill_height(ui: &egui::Ui) -> f32 {
+    ui.spacing().interact_size.y + 2.0 * f32::from(STATUS_PILL_MARGIN_Y)
+}
+
 pub(super) fn status_pill(ui: &mut egui::Ui, dot_color: Color32, label: &str) {
     let pulse = pulse_kind_for_color(dot_color);
     let t = ui.ctx().input(|i| i.time) as f32;
@@ -647,7 +654,7 @@ pub(super) fn status_pill(ui: &mut egui::Ui, dot_color: Color32, label: &str) {
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(99))
-        .inner_margin(Margin::symmetric(10, 4))
+        .inner_margin(Margin::symmetric(10, STATUS_PILL_MARGIN_Y))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1232,15 +1239,27 @@ pub(super) fn responsive_split_row(
     }
 
     if row_w >= right_w + min_left_w + 10.0 {
+        const BUTTON_H: f32 = 26.0;
         let left_max_w = (row_w - right_w - 10.0).max(min_left_w);
+        // A left part lower than the buttons is centered on them. Its height is only known
+        // once it is laid out, so the offset comes from the height it had one frame earlier.
+        let left_h_id = ui.next_auto_id().with("split_row_left_height");
+        let last_left_h: Option<f32> = ui.data(|d| d.get_temp(left_h_id));
         ui.horizontal(|ui| {
             ui.set_max_width(row_w);
             ui.allocate_ui_with_layout(
-                Vec2::new(left_max_w, 26.0),
+                Vec2::new(left_max_w, BUTTON_H),
                 Layout::top_down(Align::Min),
                 |ui| {
                     ui.set_max_width(left_max_w);
+                    ui.add_space(((BUTTON_H - last_left_h.unwrap_or(BUTTON_H)) / 2.0).max(0.0));
+                    let top = ui.cursor().top();
                     left_fn(ui);
+                    let left_h = ui.min_rect().bottom() - top;
+                    if last_left_h != Some(left_h) {
+                        ui.data_mut(|d| d.insert_temp(left_h_id, left_h));
+                        ui.ctx().request_repaint();
+                    }
                 },
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
