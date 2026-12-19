@@ -4,9 +4,11 @@
 //! signal accents — zero dark-blue tint and zero Image-Line orange overlap.
 
 use crate::icon::{build_window_icon, load_header_logo_texture, paint_header_logo};
-use crate::prefs::{CachedSession, SessionOnlineState};
+use crate::prefs::{CachedSession, SessionOnlineState, UserPrefs};
+use crate::project_removal::{ProjectRemoval, TRASH_NAME};
 use crate::session::{
     AssetUiEntry, FlRestart, SessionController, SessionMode, SessionView, SyncPhase, UiAction,
+    flmp_data_root,
 };
 use crate::updater::{UpdateState, open_url_in_browser};
 use eframe::egui::{
@@ -177,6 +179,8 @@ struct FlmpApp {
     confirming_revert: bool,
     confirming_leave: bool,
     confirming_uninstall: bool,
+    /// The project the user is being asked to delete from disk, with what goes with it.
+    confirming_delete: Option<ProjectRemoval>,
     scroll_to_uninstall_frames: u8,
     toast: Option<(String, Instant)>,
     changelog: Vec<crate::changelog::Release>,
@@ -219,6 +223,7 @@ impl FlmpApp {
             confirming_revert: false,
             confirming_leave: false,
             confirming_uninstall: false,
+            confirming_delete: None,
             scroll_to_uninstall_frames: 0,
             toast: None,
             changelog: crate::changelog::releases(),
@@ -330,6 +335,7 @@ impl eframe::App for FlmpApp {
                 .global_style_mut(|style| style.spacing.tooltip_width = hint_width);
         }
         self.render_changelog_popup(ui.ctx(), snap.prefs.hide_whats_new);
+        self.render_delete_project_popup(ui.ctx());
         // Capture scroll activity BEFORE `ScrollArea` consumes `smooth_scroll_delta` so we
         // stay at full 60-120Hz during trackpad/mousewheel coasting instead of throttling to 30Hz.
         let is_scrolling = ui
@@ -354,6 +360,7 @@ impl eframe::App for FlmpApp {
             self.last_mode_tag = cur_mode_tag;
             if cur_mode_tag > 0 {
                 self.confirming_uninstall = false;
+                self.confirming_delete = None;
                 self.scroll_to_uninstall_frames = 0;
             }
         }
@@ -743,6 +750,126 @@ impl FlmpApp {
         if self.show_changelog && (modal.inner || modal.should_close()) {
             self.show_changelog = false;
             self.controller.send(UiAction::MarkChangelogSeen);
+        }
+    }
+
+    /// Opens the confirmation for deleting `project` from disk.
+    fn ask_project_delete(&mut self, project: &Path, prefs: &UserPrefs) {
+        if !project.is_file() {
+            self.toast = Some((
+                "That project file is no longer on disk.".into(),
+                Instant::now(),
+            ));
+            return;
+        }
+        self.confirming_delete = Some(ProjectRemoval::plan(
+            project,
+            prefs,
+            &flmp_data_root().join("journals"),
+        ));
+    }
+
+    /// Asks before a project is deleted from disk, naming the file and what goes with it.
+    fn render_delete_project_popup(&mut self, ctx: &egui::Context) {
+        let Some(plan) = &self.confirming_delete else {
+            return;
+        };
+        let counted = |n: usize, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(format!("• 1 {one}")),
+            _ => Some(format!("• {n} {many}")),
+        };
+        let backups = plan
+            .flmp_copies
+            .iter()
+            .filter(|copy| {
+                copy.parent()
+                    .is_some_and(|dir| dir.ends_with("FLMP_Backups"))
+            })
+            .count();
+        let also_removed: Vec<String> = [
+            counted(
+                plan.flmp_copies.len() - backups,
+                "update FLMP saved beside it",
+                "updates FLMP saved beside it",
+            ),
+            counted(backups, "FLMP backup of it", "FLMP backups of it"),
+            counted(
+                plan.session_ids.len(),
+                "previous session and its journal",
+                "previous sessions and their journals",
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        let window = ctx.content_rect();
+        let frame = egui::Frame::NONE
+            .fill(Color32::from_rgb(21, 21, 24))
+            .stroke(Stroke::new(
+                1.0,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+            ))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(15, 13));
+        let (mut confirm, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("delete_project"))
+            .backdrop_color(Color32::from_black_alpha(150))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width((window.width() - 62.0).clamp(200.0, 400.0));
+                ui.spacing_mut().item_spacing.y = 4.0;
+                truncated_label(
+                    ui,
+                    RichText::new("Delete this project from disk?")
+                        .strong()
+                        .size(14.0)
+                        .color(TEXT_PRIMARY),
+                );
+                wrapped_label(
+                    ui,
+                    RichText::new(format!("This file moves to the {TRASH_NAME}:"))
+                        .size(11.5)
+                        .color(TEXT_SECONDARY),
+                );
+                wrapped_label(
+                    ui,
+                    RichText::new(plan.project.display().to_string())
+                        .size(11.5)
+                        .color(TEXT_PRIMARY),
+                );
+                if !also_removed.is_empty() {
+                    ui.add_space(4.0);
+                    wrapped_label(
+                        ui,
+                        RichText::new("Together with what FLMP made for it:")
+                            .size(11.5)
+                            .color(TEXT_SECONDARY),
+                    );
+                    for line in &also_removed {
+                        wrapped_label(ui, RichText::new(line).size(11.5).color(TEXT_PRIMARY));
+                    }
+                }
+                ui.add_space(4.0);
+                wrapped_label(
+                    ui,
+                    RichText::new("Samples stay on disk.")
+                        .size(11.0)
+                        .color(TEXT_MUTED),
+                );
+                ui.add_space(6.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    confirm = danger_compact_button(ui, &format!("Move to {TRASH_NAME}")).clicked();
+                    cancel = ghost_compact_button(ui, "Cancel").clicked();
+                });
+            });
+        if confirm {
+            self.controller
+                .send(UiAction::DeleteProjectFromDisk(plan.project.clone()));
+        }
+        if confirm || cancel || modal.should_close() {
+            self.confirming_delete = None;
         }
     }
 

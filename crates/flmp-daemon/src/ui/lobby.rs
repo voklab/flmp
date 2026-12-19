@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::prefs::{CachedSession, SessionOnlineState};
+use crate::project_removal::TRASH_NAME;
 
 impl FlmpApp {
     pub(super) fn render_lobby(&mut self, ui: &mut egui::Ui, snap: &SessionView) {
@@ -149,7 +150,7 @@ impl FlmpApp {
                 .or(snap.prefs.selected_project.as_ref());
             inset_row(ui, |ui| {
                 let right_w = if current_proj.is_some() {
-                    compact_buttons_width(ui, &["Open in FL", "Change", "×"])
+                    compact_buttons_width(ui, &["Open in FL", "Change", "×", "×"])
                 } else {
                     compact_buttons_width(ui, &["Add Project..."])
                 };
@@ -187,10 +188,23 @@ impl FlmpApp {
                         }
                     },
                     |ui, rtl| {
-                        if current_proj.is_some() {
+                        if let Some(project) = current_proj {
+                            let delete_clicked = |ui: &mut egui::Ui| {
+                                trash_compact_button(ui)
+                                    .on_hover_text(format!(
+                                        "Delete this project from disk (moves it to the {TRASH_NAME})"
+                                    ))
+                                    .clicked()
+                            };
                             if rtl {
-                                if ghost_compact_button(ui, "×").clicked() {
+                                if ghost_compact_button(ui, "×")
+                                    .on_hover_text("Deselect (the file stays on disk)")
+                                    .clicked()
+                                {
                                     self.apply_selected_project(None);
+                                }
+                                if delete_clicked(ui) {
+                                    self.ask_project_delete(project, &snap.prefs);
                                 }
                                 if ghost_compact_button(ui, "Change").clicked()
                                     && let Some(flp) = pick_flp_dialog()
@@ -223,7 +237,13 @@ impl FlmpApp {
                                 {
                                     self.apply_selected_project(Some(flp));
                                 }
-                                if ghost_compact_button(ui, "×").clicked() {
+                                if delete_clicked(ui) {
+                                    self.ask_project_delete(project, &snap.prefs);
+                                }
+                                if ghost_compact_button(ui, "×")
+                                    .on_hover_text("Deselect (the file stays on disk)")
+                                    .clicked()
+                                {
                                     self.apply_selected_project(None);
                                 }
                             }
@@ -258,9 +278,13 @@ impl FlmpApp {
                             ui,
                             label,
                             &rpath.display().to_string(),
+                            &format!("Delete {label} from disk (moves it to the {TRASH_NAME})"),
                             &format!("Remove {label} from this list (the file stays on disk)"),
                         ) {
                             Some(PillClick::Label) => self.apply_selected_project(Some(rpath)),
+                            Some(PillClick::Delete) => {
+                                self.ask_project_delete(&rpath, &snap.prefs);
+                            }
                             Some(PillClick::Remove) => {
                                 self.controller.send(UiAction::RemoveRecentProject(rpath));
                             }
@@ -620,13 +644,19 @@ impl FlmpApp {
                     (DOT_OFFLINE, "Offline")
                 }
             };
-            let right_w = if sess.was_host {
-                compact_buttons_width(ui, &["Resume", "Rename", "×"])
+            let delete_w = if sess.project_path.is_some() {
+                compact_buttons_width(ui, &["×"]) + ui.spacing().item_spacing.x
             } else {
-                compact_buttons_width(ui, &["Rejoin", "×"])
-                    + measure_text_width(ui, status_text, 11.5, false)
-                    + 26.0
+                0.0
             };
+            let right_w = delete_w
+                + if sess.was_host {
+                    compact_buttons_width(ui, &["Resume", "Rename", "×"])
+                } else {
+                    compact_buttons_width(ui, &["Rejoin", "×"])
+                        + measure_text_width(ui, status_text, 11.5, false)
+                        + 26.0
+                };
 
             responsive_split_row(
                 ui,
@@ -656,14 +686,25 @@ impl FlmpApp {
                     truncated_label(ui, RichText::new(sub).size(11.0).color(TEXT_MUTED));
                 },
                 |ui, rtl| {
+                    let delete_clicked = |ui: &mut egui::Ui| {
+                        sess.project_path.is_some()
+                            && trash_compact_button(ui)
+                                .on_hover_text(format!(
+                                    "Delete this session's project from disk (moves it to the {TRASH_NAME})"
+                                ))
+                                .clicked()
+                    };
                     if rtl
                         && ghost_compact_button(ui, "×")
-                            .on_hover_text("Remove from Previous Sessions")
+                            .on_hover_text(
+                                "Remove from Previous Sessions (the project stays on disk)",
+                            )
                             .clicked()
                     {
                         self.controller
                             .send(UiAction::RemovePreviousSession(sess.id.clone()));
                     }
+                    let mut delete = rtl && delete_clicked(ui);
 
                     if sess.was_host {
                         let rename_clicked = |ui: &mut egui::Ui| {
@@ -731,9 +772,15 @@ impl FlmpApp {
                         }
                     }
 
+                    delete |= !rtl && delete_clicked(ui);
+                    if delete && let Some(project) = &sess.project_path {
+                        self.ask_project_delete(project, &snap.prefs);
+                    }
                     if !rtl
                         && ghost_compact_button(ui, "×")
-                            .on_hover_text("Remove from Previous Sessions")
+                            .on_hover_text(
+                                "Remove from Previous Sessions (the project stays on disk)",
+                            )
                             .clicked()
                     {
                         self.controller

@@ -1005,25 +1005,69 @@ pub(super) fn ghost_compact_button(ui: &mut egui::Ui, label: &str) -> egui::Resp
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+const DANGER_HOVER: Color32 = Color32::from_rgb(248, 113, 113);
+
+/// A small trash can drawn with lines, `size` points tall.
+pub(super) fn paint_trash_icon(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    let unit = size / 12.0;
+    let at = |x: f32, y: f32| center + Vec2::new(x, y) * unit;
+    let stroke = Stroke::new(1.1, color);
+    painter.line_segment([at(-5.0, -3.5), at(5.0, -3.5)], stroke);
+    painter.line(
+        vec![at(-1.8, -3.5), at(-1.8, -5.5), at(1.8, -5.5), at(1.8, -3.5)],
+        stroke,
+    );
+    painter.line(
+        vec![at(-3.8, -3.5), at(-3.1, 5.5), at(3.1, 5.5), at(3.8, -3.5)],
+        stroke,
+    );
+    painter.line_segment([at(-1.3, -1.0), at(-1.3, 3.0)], stroke);
+    painter.line_segment([at(1.3, -1.0), at(1.3, 3.0)], stroke);
+}
+
+/// The "delete from disk" control of a row. It has the size of that row's "×" button.
+pub(super) fn trash_compact_button(ui: &mut egui::Ui) -> egui::Response {
+    let width = measure_text_width(ui, "×", 11.5, false) + ui.spacing().button_padding.x * 2.0;
+    let btn = egui::Button::new("")
+        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 12))
+        .stroke(Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 20),
+        ))
+        .corner_radius(CornerRadius::same(8))
+        .min_size(Vec2::new(width, 26.0));
+    let resp = ui.add(btn);
+    let color = if resp.hovered() {
+        DANGER_HOVER
+    } else {
+        TEXT_SECONDARY
+    };
+    paint_trash_icon(ui.painter(), resp.rect.center(), 12.0, color);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// What was clicked in a [`removable_pill`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PillClick {
     Label,
+    Delete,
     Remove,
 }
 
-/// One pill holding a clickable label and, at its right end, a small "×". The pill has a known
-/// width before it is placed, so a wrapping row moves it to the next line as one piece.
+/// One pill holding a clickable label and, at its right end, a small trash can and a "×".
+/// The pill has a known width before it is placed, so a wrapping row moves it to the next
+/// line as one piece.
 pub(super) fn removable_pill(
     ui: &mut egui::Ui,
     label: &str,
     label_hint: &str,
+    delete_hint: &str,
     remove_hint: &str,
 ) -> Option<PillClick> {
     const HEIGHT: f32 = 22.0;
     const ICON: f32 = 18.0;
     let pad_left = ui.spacing().button_padding.x;
-    let fixed_w = pad_left + 2.0 + ICON + 2.0;
+    let fixed_w = pad_left + 2.0 + ICON * 2.0 + 2.0;
     let galley = egui::WidgetText::from(RichText::new(label).size(11.0).color(TEXT_SECONDARY))
         .into_galley(
             ui,
@@ -1037,12 +1081,17 @@ pub(super) fn removable_pill(
         Pos2::new(rect.right() - 2.0 - ICON / 2.0, rect.center().y),
         Vec2::splat(ICON),
     );
-    let label_rect = rect.with_max_x(icon_rect.left());
+    let delete_rect = icon_rect.translate(Vec2::new(-ICON, 0.0));
+    let label_rect = rect.with_max_x(delete_rect.left());
     let id = pill_resp.id;
     let label_resp = ui
         .interact(label_rect, id.with("label"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(label_hint);
+    let delete_resp = ui
+        .interact(delete_rect, id.with("delete"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(delete_hint);
     let remove_resp = ui
         .interact(icon_rect, id.with("remove"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1075,16 +1124,28 @@ pub(super) fn removable_pill(
             egui::StrokeKind::Inside,
         );
     }
-    let remove_hov = ui
-        .ctx()
-        .animate_bool_responsive(id.with("remove_hov"), remove_resp.hovered());
-    if remove_hov > 0.01 {
-        painter.circle_filled(
-            icon_rect.center(),
-            ICON / 2.0,
-            Color32::from_rgba_unmultiplied(255, 255, 255, (26.0 * remove_hov) as u8),
-        );
+    for (icon, resp) in [(delete_rect, &delete_resp), (icon_rect, &remove_resp)] {
+        let hov = ui
+            .ctx()
+            .animate_bool_responsive(resp.id.with("hov"), resp.hovered());
+        if hov > 0.01 {
+            painter.circle_filled(
+                icon.center(),
+                ICON / 2.0,
+                Color32::from_rgba_unmultiplied(255, 255, 255, (26.0 * hov) as u8),
+            );
+        }
     }
+    paint_trash_icon(
+        painter,
+        delete_rect.center(),
+        10.0,
+        if delete_resp.hovered() {
+            DANGER_HOVER
+        } else {
+            TEXT_MUTED
+        },
+    );
     painter.galley(
         Pos2::new(
             rect.left() + pad_left,
@@ -1107,6 +1168,8 @@ pub(super) fn removable_pill(
 
     if remove_resp.clicked() {
         Some(PillClick::Remove)
+    } else if delete_resp.clicked() {
+        Some(PillClick::Delete)
     } else if label_resp.clicked() {
         Some(PillClick::Label)
     } else {

@@ -262,6 +262,69 @@ impl SessionRuntime {
                 v.prefs.save(&self.data_root);
                 (self.repaint)();
             }
+            UiAction::DeleteProjectFromDisk(project) => {
+                if !matches!(self.active_net, ActiveNet::None)
+                    || self.join_in_flight
+                    || self.reconnect_due_at.is_some()
+                {
+                    self.view.lock().unwrap().error_banner =
+                        Some("Leave the session before deleting a project from disk.".into());
+                    (self.repaint)();
+                    return;
+                }
+                let plan = ProjectRemoval::plan(
+                    &project,
+                    &self.view.lock().unwrap().prefs,
+                    &flmp_data_root().join("journals"),
+                );
+                // With no session running these only hold the last session's cached updates.
+                self.ckpt_store.reset_base();
+                self.ckpt_store.clear_quarantine();
+                let view_c = self.view.clone();
+                let data_root_c = self.data_root.clone();
+                let repaint_c = self.repaint.clone();
+                tokio::task::spawn_blocking(move || {
+                    let outcome = plan.carry_out(|p| move_to_trash(p).map_err(|e| e.to_string()));
+                    let name = plan
+                        .project
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("The project");
+                    let mut v = view_c.lock().unwrap();
+                    match outcome {
+                        Ok(left_behind) => {
+                            plan.forget(&mut v.prefs);
+                            v.prefs.save(&data_root_c);
+                            for id in &plan.session_ids {
+                                v.session_online.remove(id);
+                            }
+                            if v.active_project_path.as_ref().is_some_and(|open| {
+                                *open == plan.project || plan.flmp_copies.contains(open)
+                            }) {
+                                v.active_project_path = None;
+                            }
+                            v.push_log(format!(
+                                "Moved {} to the {TRASH_NAME}",
+                                plan.project.display()
+                            ));
+                            if left_behind.is_empty() {
+                                v.error_banner = None;
+                                v.status_banner = Some(format!("{name} is in the {TRASH_NAME}."));
+                            } else {
+                                v.error_banner = Some(format!(
+                                    "{name} is in the {TRASH_NAME}, but {} of its copies could not be moved.",
+                                    left_behind.len()
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            v.error_banner = Some(format!("Nothing was deleted: {err}"));
+                        }
+                    }
+                    drop(v);
+                    repaint_c();
+                });
+            }
             UiAction::RevealSamplesFolder => {
                 let dir = samples_output_dir();
                 let _ = std::fs::create_dir_all(&dir);

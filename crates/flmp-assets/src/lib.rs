@@ -8,7 +8,7 @@ pub mod flp_inspect;
 use thiserror::Error;
 
 pub use cas::{AssetManifest, CasStore, ChunkRef, is_already_compressed_audio};
-pub use delta::{CheckpointDelta, CheckpointStore, QuarantinedCheckpoint};
+pub use delta::{CheckpointDelta, CheckpointStore, QuarantinedCheckpoint, flmp_copies_of};
 pub use flp_inspect::{
     FlpInspection, FlpSemanticDiff, PreflightReport, ResolvedSampleSet, diff_flp_inspections,
     inspect_flp_bytes, inspect_flp_file, is_saved_with_newer_fl, preflight_check,

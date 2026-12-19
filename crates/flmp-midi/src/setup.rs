@@ -652,6 +652,103 @@ pub fn reveal_in_file_manager(path: &Path) {
     }
 }
 
+/// Move one file to the macOS Trash or the Windows Recycle Bin, where the user can restore it.
+/// Fails, and leaves the file alone, when the system cannot do that.
+pub fn move_to_trash(path: &Path) -> Result<(), MidiBridgeError> {
+    let failed = |why: &str| {
+        MidiBridgeError::Setup(format!(
+            "could not move {} to the trash: {why}",
+            path.display()
+        ))
+    };
+    if !path.is_absolute() || !path.is_file() {
+        return Err(failed("it is not a file with a full path"));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::{Command, Stdio};
+        // The Foundation call Finder itself uses, so the file gets "Put Back" in the Trash.
+        const TRASH_SCRIPT: &str = "function run(argv){ObjC.import('Foundation');\
+            if(!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(\
+            $.NSURL.fileURLWithPath(argv[0]),null,null)){throw new Error('not moved');}}";
+        let mut child = Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", TRASH_SCRIPT])
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| failed(&format!("osascript did not start ({e})")))?;
+        if !wait_status_bounded(&mut child, std::time::Duration::from_secs(15))
+            .is_some_and(|status| status.success())
+        {
+            return Err(failed("macOS refused"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[repr(C)]
+        #[cfg_attr(target_pointer_width = "32", repr(packed))]
+        struct ShFileOpStructW {
+            hwnd: *mut core::ffi::c_void,
+            func: u32,
+            from: *const u16,
+            to: *const u16,
+            flags: u16,
+            any_operations_aborted: i32,
+            name_mappings: *mut core::ffi::c_void,
+            progress_title: *const u16,
+        }
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SHFileOperationW(op: *mut ShFileOpStructW) -> i32;
+        }
+        const FO_DELETE: u32 = 0x0003;
+        const FOF_SILENT: u16 = 0x0004;
+        const FOF_NOCONFIRMATION: u16 = 0x0010;
+        const FOF_ALLOWUNDO: u16 = 0x0040;
+        const FOF_NOERRORUI: u16 = 0x0400;
+        // Windows asks before deleting for good when a file cannot go to the Recycle Bin.
+        const FOF_WANTNUKEWARNING: u16 = 0x4000;
+
+        let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
+        from.extend([0, 0]);
+        let mut op = ShFileOpStructW {
+            hwnd: std::ptr::null_mut(),
+            func: FO_DELETE,
+            from: from.as_ptr(),
+            to: std::ptr::null(),
+            flags: FOF_ALLOWUNDO
+                | FOF_NOCONFIRMATION
+                | FOF_SILENT
+                | FOF_NOERRORUI
+                | FOF_WANTNUKEWARNING,
+            any_operations_aborted: 0,
+            name_mappings: std::ptr::null_mut(),
+            progress_title: std::ptr::null(),
+        };
+        // SAFETY: `op` has the layout of SHFILEOPSTRUCTW (packed on 32-bit Windows only), and
+        // `from` is a double-NUL-terminated UTF-16 list that outlives the call.
+        let code = unsafe { SHFileOperationW(&mut op) };
+        if code != 0 || op.any_operations_aborted != 0 {
+            return Err(failed(&format!("Windows refused (code {code})")));
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        return Err(failed("not supported on this platform"));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    if path.exists() {
+        Err(failed("it is still there"))
+    } else {
+        Ok(())
+    }
+}
+
 /// Returns `true` if the user is currently holding down the left or right mouse button,
 /// so background Piano Roll note sync never opens FL's popup menu mid-drag.
 pub fn is_mouse_button_down() -> bool {
@@ -1712,5 +1809,41 @@ mod tests {
 
         assert!(!with_one_copy);
         assert!(with_both_copies);
+    }
+
+    #[test]
+    fn move_to_trash_refuses_anything_but_a_file_with_a_full_path() {
+        let dir = std::env::temp_dir().join(format!("flmp_trash_guard_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(move_to_trash(&dir).is_err());
+        assert!(move_to_trash(&dir.join("missing.flp")).is_err());
+        assert!(move_to_trash(Path::new("relative.flp")).is_err());
+        assert!(dir.is_dir());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Leaves its file in the real Trash or Recycle Bin, so it runs on CI machines only.
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn move_to_trash_takes_a_file_off_the_disk() {
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("flmp_trash_real_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doomed = dir.join("flmp_trash_test.flp");
+        let bystander = dir.join("bystander.flp");
+        std::fs::write(&doomed, b"FLhd").unwrap();
+        std::fs::write(&bystander, b"FLhd").unwrap();
+
+        let moved = move_to_trash(&doomed);
+        let (doomed_left, bystander_left) = (doomed.exists(), bystander.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(moved.is_ok(), "{moved:?}");
+        assert!(!doomed_left);
+        assert!(bystander_left);
     }
 }

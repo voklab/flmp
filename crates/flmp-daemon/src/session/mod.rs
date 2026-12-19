@@ -7,6 +7,7 @@
 //! - Tier-2 Piano Roll note sync with pending-pattern safety guard
 
 use crate::prefs::{CachedSession, SessionOnlineState, UserPrefs, ensure_private_dir, now_unix_s};
+use crate::project_removal::{ProjectRemoval, TRASH_NAME};
 use crate::updater::{
     PullOutcome, RollbackMeta, UpdateState, check_for_updates, current_local_short_sha,
     load_rollback_info, rollback_to_previous_version, run_auto_update, trigger_relaunch,
@@ -24,9 +25,9 @@ use flmp_midi::setup::{
     are_scripts_installed, are_scripts_up_to_date, default_fl_settings_dir,
     default_fl_user_data_dir, detect_fl_studio_path, detect_installed_fl_version,
     find_fl_starter_template, fl_display_name, focus_fl_studio, install_and_provision,
-    is_fl_studio_running, is_mouse_button_down, launch_fl_studio, normalize_fl_install_path,
-    piano_roll_scripts_dir, request_fl_studio_quit, reveal_in_file_manager,
-    validate_midi_port_name,
+    is_fl_studio_running, is_mouse_button_down, launch_fl_studio, move_to_trash,
+    normalize_fl_install_path, piano_roll_scripts_dir, request_fl_studio_quit,
+    reveal_in_file_manager, validate_midi_port_name,
 };
 use flmp_net::{
     ClientCommand, ClientConfig, ClientEvent, HostCommand, HostConfig, HostEvent, InviteTicket,
@@ -513,6 +514,8 @@ pub enum UiAction {
         name: String,
     },
     RemoveRecentProject(PathBuf),
+    /// Moves the project file and what FLMP made for it off the disk.
+    DeleteProjectFromDisk(PathBuf),
     RevealSamplesFolder,
     CheckForUpdates,
     RunAutoUpdate,

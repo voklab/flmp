@@ -5,6 +5,7 @@ mod changelog;
 mod icon;
 mod log_file;
 mod prefs;
+mod project_removal;
 mod session;
 mod ui;
 mod uninstall;

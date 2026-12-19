@@ -443,6 +443,43 @@ fn strip_rev_suffix(stem: &str) -> &str {
     stem
 }
 
+/// The copies of `project` that FLMP wrote beside it: updates loaded under a versioned name
+/// (see [`versioned_checkpoint_path`]) and safety backups in `FLMP_Backups/`. The project
+/// itself is not in the list, and neither is any file with another name.
+pub fn flmp_copies_of(project: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (
+        project.parent(),
+        project.file_stem().and_then(|s| s.to_str()),
+    ) else {
+        return Vec::new();
+    };
+    let flp_files_in = |dir: &Path| {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("flp"))
+            })
+    };
+    let stem_of = |p: &Path| p.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+
+    let base_stem = strip_rev_suffix(stem);
+    let versioned = flp_files_in(dir).filter(|p| {
+        p != project
+            && stem_of(p).is_some_and(|s| s != base_stem && strip_rev_suffix(&s) == base_stem)
+    });
+    let backup_prefix = format!("{stem}_backup_");
+    let backups = flp_files_in(&dir.join("FLMP_Backups"))
+        .filter(|p| stem_of(p).is_some_and(|s| s.starts_with(&backup_prefix)));
+
+    let mut copies: Vec<PathBuf> = versioned.chain(backups).collect();
+    copies.sort();
+    copies
+}
+
 fn prune_flp_backups(dir: &Path, project_stem: &str, keep: usize) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
@@ -569,6 +606,41 @@ mod tests {
             p2.file_name().unwrap().to_str().unwrap(),
             "Midnight_r2_cdcdcdcdcdcd.flp"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flmp_copies_are_only_the_updates_and_backups_of_that_project() {
+        let dir = std::env::temp_dir().join(format!("flmp_copies_of_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("FLMP_Backups")).unwrap();
+        let touch = |path: PathBuf| {
+            fs::write(&path, b"FLhd").unwrap();
+            path
+        };
+
+        let project = touch(dir.join("Beat.flp"));
+        let update = touch(versioned_checkpoint_path(&project, 3, &[0xAB; 32]));
+        let backup = touch(dir.join("FLMP_Backups/Beat_backup_1000_abcd1234.flp"));
+        for other in [
+            "Beats.flp",
+            "Beat 2.flp",
+            "Beat_remix.flp",
+            "Beat_r3_notes.txt",
+            "kick.wav",
+            "FLMP_Backups/Beats_backup_1000_abcd1234.flp",
+        ] {
+            touch(dir.join(other));
+        }
+        assert_eq!(
+            flmp_copies_of(&project),
+            vec![update.clone(), backup.clone()]
+        );
+
+        // Seen from a loaded update, the copies are the other updates, never the original.
+        let later_update = touch(versioned_checkpoint_path(&project, 4, &[0xCD; 32]));
+        assert_eq!(flmp_copies_of(&update), vec![later_update]);
 
         let _ = fs::remove_dir_all(&dir);
     }
