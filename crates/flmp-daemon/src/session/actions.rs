@@ -452,6 +452,9 @@ impl SessionRuntime {
                 self.suppress_auto_load_until_manual = false;
                 self.last_seen_flp_mtime = None;
                 self.pending_flp_probe = None;
+                if let Some(b) = &self.bridge {
+                    b.cancel_save();
+                }
                 restore_ambient_live_bridge(
                     &mut self.bridge,
                     &mut self.bridge_is_mock,
@@ -562,6 +565,9 @@ impl SessionRuntime {
             UiAction::SetAutoSync(enabled) => {
                 if !enabled {
                     self.auto_sync_due_at = None;
+                    if let Some(b) = &self.bridge {
+                        b.cancel_save();
+                    }
                 }
                 let mut v = self.view.lock().unwrap();
                 v.auto_sync_enabled = enabled;

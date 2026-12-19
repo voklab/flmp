@@ -78,6 +78,7 @@ pub enum BridgeCommand {
     TriggerSave {
         save_new: bool,
     },
+    CancelSave,
     Shutdown,
 }
 
@@ -127,6 +128,11 @@ impl BridgeHandle {
 
     pub fn trigger_save(&self, save_new: bool) {
         let _ = self.cmd_tx.send(BridgeCommand::TriggerSave { save_new });
+    }
+
+    /// Drops a requested save FL Studio has not run yet.
+    pub fn cancel_save(&self) {
+        let _ = self.cmd_tx.send(BridgeCommand::CancelSave);
     }
 
     pub fn shutdown(&self) {
@@ -395,6 +401,9 @@ pub fn spawn_live_midi_bridge(
                                 true,
                             );
                         }
+                        BridgeCommand::CancelSave => {
+                            enqueue_frame(&mut pending_queue, SysExMessage::CancelSave, true);
+                        }
                         BridgeCommand::Shutdown => {
                             break;
                         }
@@ -526,7 +535,8 @@ pub fn spawn_mock_bridge(
                         BridgeCommand::HighlightPeer { .. }
                         | BridgeCommand::TriggerNoteSync { .. }
                         | BridgeCommand::ShowHint(_)
-                        | BridgeCommand::TriggerSave { .. } => {}
+                        | BridgeCommand::TriggerSave { .. }
+                        | BridgeCommand::CancelSave => {}
                         BridgeCommand::Shutdown => break,
                     }
                 }

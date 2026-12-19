@@ -45,6 +45,7 @@ MSG_STRUCTURE_DIRTY = 0x0B
 MSG_HINT_MESSAGE = 0x0C
 MSG_TRIGGER_SAVE = 0x0D
 MSG_PROJECT_LOADED = 0x0E
+MSG_CANCEL_SAVE = 0x0F
 
 FLAG_NEEDS_ACK = 0x01
 
@@ -1342,6 +1343,9 @@ def OnSysEx(event):
     if msg_type == MSG_TRIGGER_SAVE and len(payload) >= 1:
         _pending_save = midi.FPT_SaveNew if payload[0] != 0 else midi.FPT_Save
         _run_pending_save()
+        return
+    if msg_type == MSG_CANCEL_SAVE:
+        _pending_save = None
         return
 
 

@@ -1109,6 +1109,9 @@ impl SessionRuntime {
                 self.reconnect_target = None;
                 self.reconnect_attempt = 0;
                 self.reconnect_due_at = None;
+                if let Some(b) = &self.bridge {
+                    b.cancel_save();
+                }
                 restore_ambient_live_bridge(
                     &mut self.bridge,
                     &mut self.bridge_is_mock,

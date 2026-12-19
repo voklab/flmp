@@ -777,6 +777,22 @@ class ControllerTests(unittest.TestCase):
         ctrl.OnIdle()
         self.assertEqual(state["menu_events"].count(save), 2)
 
+    def test_cancelled_save_does_not_run_once_fl_is_free(self):
+        ctrl, state = install_fl_mocks()
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+        save = ("transport", sys.modules["midi"].FPT_Save, 1)
+
+        sys.modules["transport"].isRecording = lambda: True
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_TRIGGER_SAVE, b"\x00", 2, 1, ctrl.FLAG_NEEDS_ACK)))
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_CANCEL_SAVE, b"", 3, 1, ctrl.FLAG_NEEDS_ACK)))
+        sys.modules["transport"].isRecording = lambda: False
+        ctrl.OnIdle()
+        self.assertNotIn(save, state["menu_events"])
+
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_TRIGGER_SAVE, b"\x00", 4, 1, ctrl.FLAG_NEEDS_ACK)))
+        self.assertEqual(state["menu_events"].count(save), 1, "a save requested after the cancel still runs")
+
     def test_presence_reports_focused_window_not_ambiguous_form_id(self):
         ctrl, state = install_fl_mocks()
         ctrl.OnInit()

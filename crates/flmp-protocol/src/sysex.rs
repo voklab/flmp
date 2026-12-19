@@ -65,6 +65,7 @@ pub enum SysExMsgType {
     HintMessage = 0x0C,
     TriggerSave = 0x0D,
     ProjectLoaded = 0x0E,
+    CancelSave = 0x0F,
 }
 
 impl SysExMsgType {
@@ -84,6 +85,7 @@ impl SysExMsgType {
             0x0C => Ok(Self::HintMessage),
             0x0D => Ok(Self::TriggerSave),
             0x0E => Ok(Self::ProjectLoaded),
+            0x0F => Ok(Self::CancelSave),
             other => Err(SysExError::UnknownMsgType(other)),
         }
     }
@@ -153,6 +155,8 @@ pub enum SysExMessage {
         ok: bool,
         topology: TopologySummary,
     },
+    /// Drops a save the controller still holds for a moment FL Studio can take it.
+    CancelSave,
 }
 
 /// CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF). Identical algorithm implemented in Python.
@@ -534,6 +538,7 @@ impl SysExMessage {
                 p.extend_from_slice(&topology.topology_hash.to_le_bytes());
                 (SysExMsgType::ProjectLoaded, p)
             }
+            SysExMessage::CancelSave => (SysExMsgType::CancelSave, Vec::new()),
         }
     }
 
@@ -679,6 +684,7 @@ impl SysExMessage {
                     },
                 })
             }
+            SysExMsgType::CancelSave => Ok(SysExMessage::CancelSave),
         }
     }
 }
@@ -735,6 +741,28 @@ mod tests {
         assert!(encoded.iter().all(|&b| b < 0x80));
         let decoded = decode_7bit(&encoded).unwrap();
         assert_eq!(decoded, raw);
+    }
+
+    #[test]
+    fn cancel_save_roundtrips_under_the_id_the_controller_script_uses() {
+        let (msg_type, payload) = SysExMessage::CancelSave.to_frame_parts();
+        let wire = SysExFrame {
+            msg_type,
+            seq: 7,
+            ack: 0,
+            flags: FLAG_NEEDS_ACK,
+            payload,
+        }
+        .encode();
+
+        let parsed = SysExFrame::decode(&wire).unwrap();
+
+        // `MSG_CANCEL_SAVE` in scripts/fl_controller/device_FLMP.py.
+        assert_eq!(parsed.msg_type as u8, 0x0F);
+        assert_eq!(
+            SysExMessage::from_frame(&parsed).unwrap(),
+            SysExMessage::CancelSave
+        );
     }
 
     #[test]
