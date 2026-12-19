@@ -323,6 +323,12 @@ impl eframe::App for FlmpApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snap = self.controller.view.lock().unwrap().clone();
         let now = Instant::now();
+        // A hover hint narrower than the window wraps its text instead of being cut off.
+        let hint_width = (ui.ctx().content_rect().width() - 48.0).clamp(120.0, 320.0);
+        if ui.ctx().global_style().spacing.tooltip_width != hint_width {
+            ui.ctx()
+                .global_style_mut(|style| style.spacing.tooltip_width = hint_width);
+        }
         // Capture scroll activity BEFORE `ScrollArea` consumes `smooth_scroll_delta` so we
         // stay at full 60-120Hz during trackpad/mousewheel coasting instead of throttling to 30Hz.
         let is_scrolling = ui
