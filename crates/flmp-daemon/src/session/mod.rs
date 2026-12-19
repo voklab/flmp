@@ -403,6 +403,41 @@ impl SessionView {
     }
 }
 
+/// Session heads in the order the host announced them. The last is the current head and
+/// the ones before it are superseded.
+#[derive(Debug, Default)]
+struct SessionHeads(Vec<[u8; 32]>);
+
+impl SessionHeads {
+    const REMEMBERED: usize = 32;
+
+    fn current(&self) -> Option<[u8; 32]> {
+        self.0.last().copied()
+    }
+
+    /// Makes `head` the current head. Returns the head it replaced, if it changed.
+    fn announce(&mut self, head: [u8; 32]) -> Option<[u8; 32]> {
+        let previous = self.current();
+        if previous == Some(head) {
+            return None;
+        }
+        self.0.retain(|known| *known != head);
+        self.0.push(head);
+        if self.0.len() > Self::REMEMBERED {
+            self.0.remove(0);
+        }
+        previous
+    }
+
+    fn is_superseded(&self, hash: &[u8; 32]) -> bool {
+        self.current() != Some(*hash) && self.0.contains(hash)
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum AutoSyncStep {
     Save,
@@ -860,6 +895,86 @@ mod tests {
         let chosen = view.auto_load_candidate(false, false, Some(head));
 
         assert_eq!(chosen.map(|update| update.quarantined.hash), Some(head));
+    }
+
+    #[test]
+    fn late_older_transfer_keeps_the_winning_update() {
+        let dir = std::env::temp_dir().join(format!("flmp_late_transfer_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ckpt_store = CheckpointStore::open(dir.join("checkpoints")).unwrap();
+        let cas = CasStore::open(dir.join("cas")).unwrap();
+        let view = Arc::new(Mutex::new(SessionView::default()));
+        let receive = |rev: u64, flp: &[u8]| {
+            let delta =
+                flmp_assets::delta::encode_checkpoint_delta(rev, None, flp, "song.flp").unwrap();
+            let accepted = handle_incoming_checkpoint(
+                &view,
+                &ckpt_store,
+                &cas,
+                &HashMap::new(),
+                &BTreeSet::new(),
+                None,
+                rev,
+                PeerId::from_bytes([7; 32]),
+                None,
+                false,
+                delta.new_hash,
+                delta.uncompressed_size,
+                delta.summary,
+                Vec::new(),
+                delta.payload,
+            );
+            assert!(accepted);
+            delta.new_hash
+        };
+
+        let winner = receive(2, b"FLhd the session head");
+        receive(1, b"FLhd an older save that arrives late");
+
+        let winner_file_kept = view
+            .lock()
+            .unwrap()
+            .quarantined_checkpoints
+            .iter()
+            .find(|update| update.quarantined.hash == winner)
+            .map(|update| update.quarantined.quarantine_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(winner_file_kept, Some(true));
+    }
+
+    #[test]
+    fn the_session_head_loads_even_when_another_update_arrived_after_it() {
+        let head = [0xB0; 32];
+        let mut view = SessionView::default();
+        view.quarantined_checkpoints.push(ready_update(head));
+        view.quarantined_checkpoints.push(ready_update([0xA0; 32]));
+
+        let chosen = view.auto_load_candidate(false, false, Some(head));
+
+        assert_eq!(chosen.map(|update| update.quarantined.hash), Some(head));
+    }
+
+    #[test]
+    fn an_announced_head_supersedes_the_one_before_it() {
+        let (first, second) = ([0xA0; 32], [0xB0; 32]);
+        let mut heads = SessionHeads::default();
+        assert_eq!(heads.announce(first), None);
+        assert_eq!(heads.announce(first), None);
+        assert!(!heads.is_superseded(&first));
+
+        assert_eq!(heads.announce(second), Some(first));
+        assert_eq!(heads.current(), Some(second));
+        assert!(heads.is_superseded(&first));
+        assert!(!heads.is_superseded(&[0xC0; 32]));
+
+        // Saving the same bytes again makes an old head current again.
+        assert_eq!(heads.announce(first), Some(second));
+        assert!(!heads.is_superseded(&first));
+        assert!(heads.is_superseded(&second));
+
+        heads.clear();
+        assert_eq!(heads.current(), None);
+        assert!(!heads.is_superseded(&second));
     }
 
     #[test]

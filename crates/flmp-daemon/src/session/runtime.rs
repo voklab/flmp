@@ -42,7 +42,7 @@ pub(super) struct SessionRuntime {
     pub(super) reconnect_attempt: u8,
     pub(super) reconnect_due_at: Option<Instant>,
     pub(super) last_shared_flp_hash: Option<[u8; 32]>,
-    pub(super) last_head_checkpoint_hash: Option<[u8; 32]>,
+    pub(super) session_heads: SessionHeads,
     pub(super) pending_commit_hash: Option<[u8; 32]>,
     pub(super) suppress_auto_load_until_manual: bool,
     pub(super) status_tick_count: u64,
@@ -165,7 +165,7 @@ pub(super) async fn run_controller_loop(
         reconnect_attempt: 0,
         reconnect_due_at: None,
         last_shared_flp_hash: None,
-        last_head_checkpoint_hash: None,
+        session_heads: SessionHeads::default(),
         pending_commit_hash: None,
         suppress_auto_load_until_manual: false,
         status_tick_count: 0,
@@ -252,14 +252,19 @@ impl SessionRuntime {
         }
     }
 
-    /// Records the project generation the host announced. Its project file already holds
-    /// the notes committed before it, so notes still queued for the old one are dropped.
-    pub(super) fn enter_generation(&mut self, project_generation: u64) {
-        if project_generation == self.session_generation {
-            return;
+    /// Records the project generation and head the host announced. The new project file
+    /// already holds the notes committed before it, so notes still queued for the old
+    /// generation are dropped, and so is the update card of the head it replaces.
+    pub(super) fn enter_generation(&mut self, project_generation: u64, head: Option<[u8; 32]>) {
+        if project_generation != self.session_generation {
+            self.session_generation = project_generation;
+            self.view.lock().unwrap().pending_notes.clear();
         }
-        self.session_generation = project_generation;
-        self.view.lock().unwrap().pending_notes.clear();
+        if let Some(head) = head
+            && let Some(superseded) = self.session_heads.announce(head)
+        {
+            remove_quarantined_by_hash(&self.view, &self.ckpt_store, superseded);
+        }
     }
 
     pub(super) fn maybe_auto_load_ready_checkpoint(&mut self) {
@@ -278,7 +283,7 @@ impl SessionRuntime {
             let Some(item) = v.auto_load_candidate(
                 is_first_join_inherit,
                 self.suppress_auto_load_until_manual,
-                self.last_head_checkpoint_hash,
+                self.session_heads.current(),
             ) else {
                 return;
             };

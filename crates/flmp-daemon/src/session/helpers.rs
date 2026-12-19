@@ -435,12 +435,11 @@ pub(super) fn handle_incoming_checkpoint(
                 })
                 .unwrap_or_default();
             let author_name = v.peer_name(author);
-            // There is only one authoritative winning session head at a time: when a new
-            // non-fork checkpoint arrives, clear superseded older pending cards from any author
-            // so a user can never accidentally click an older card and swap backwards.
+            // Transfers can finish in any order, so an arrival replaces only its own
+            // duplicate. Superseded cards leave when the host announces a new head.
             let mut removed = Vec::new();
             v.quarantined_checkpoints.retain(|old| {
-                if !is_fork || old.author_id == author {
+                if old.quarantined.hash == q.hash {
                     removed.push(old.quarantined.clone());
                     false
                 } else {

@@ -447,7 +447,7 @@ impl SessionRuntime {
                 self.local_offered_chunks.clear();
                 self.last_synced_notes.clear();
                 self.last_shared_flp_hash = None;
-                self.last_head_checkpoint_hash = None;
+                self.session_heads.clear();
                 self.pending_commit_hash = None;
                 self.suppress_auto_load_until_manual = false;
                 self.last_seen_flp_mtime = None;
@@ -909,7 +909,7 @@ impl SessionRuntime {
                 self.local_offered_chunks.clear();
                 self.last_synced_notes.clear();
                 self.last_shared_flp_hash = None;
-                self.last_head_checkpoint_hash = None;
+                self.session_heads.clear();
                 self.pending_commit_hash = None;
                 self.suppress_auto_load_until_manual = false;
                 self.last_approved_inspection = None;
@@ -996,7 +996,7 @@ impl SessionRuntime {
                     ) {
                         self.next_ckpt_rev += 1;
                         self.last_shared_flp_hash = Some(delta.new_hash);
-                        self.last_head_checkpoint_hash = Some(delta.new_hash);
+                        self.session_heads.announce(delta.new_hash);
                         self.pending_commit_hash = Some(delta.new_hash);
                         self.last_seen_flp_mtime = file_mtime(flp).map(|t| (flp.clone(), t));
                         let _ = host.cmd_tx.send(HostCommand::CommitCheckpoint {
@@ -1201,7 +1201,7 @@ impl SessionRuntime {
         self.next_ckpt_rev = 1;
         self.last_synced_notes.clear();
         self.last_shared_flp_hash = None;
-        self.last_head_checkpoint_hash = None;
+        self.session_heads.clear();
         self.pending_commit_hash = None;
         self.suppress_auto_load_until_manual = false;
         self.last_seen_flp_mtime = None;
@@ -1344,7 +1344,7 @@ impl SessionRuntime {
         // waiting on this machine — otherwise two simultaneous/unsynced saves would fight or swap.
         let is_chaining_own_pending = self.pending_commit_hash.is_some()
             && self.pending_commit_hash == self.last_shared_flp_hash;
-        let behind_known_head = self.last_head_checkpoint_hash.is_some_and(|head| {
+        let behind_known_head = self.session_heads.current().is_some_and(|head| {
             self.last_shared_flp_hash != Some(head) && !is_chaining_own_pending
         });
         if behind_known_head {
@@ -1370,7 +1370,7 @@ impl SessionRuntime {
 
         let cur_mirror_rev = self.view.lock().unwrap().rev;
         // Always report the actual on-disk ancestor (`last_shared_flp_hash`), NEVER the
-        // network-announced head (`last_head_checkpoint_hash`), so simultaneous saves are
+        // network-announced head (`session_heads`), so simultaneous saves are
         // detected with 100% accuracy by the host's first-writer-wins CAS.
         let parent_hash = self.last_shared_flp_hash;
         match self
@@ -1604,7 +1604,7 @@ impl SessionRuntime {
                     if should_link {
                         self.last_synced_notes.clear();
                         self.last_shared_flp_hash = Some(approved_hash);
-                        self.last_head_checkpoint_hash = Some(approved_hash);
+                        self.session_heads.announce(approved_hash);
                         self.pending_commit_hash = None;
                         self.suppress_auto_load_until_manual = false;
                         if let Ok(insp) = inspect_flp_file(&saved) {

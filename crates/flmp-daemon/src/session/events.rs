@@ -521,10 +521,7 @@ impl SessionRuntime {
                 head_checkpoint_hash,
                 topology,
             } => {
-                self.enter_generation(project_generation);
-                if let Some(h) = head_checkpoint_hash {
-                    self.last_head_checkpoint_hash = Some(h);
-                }
+                self.enter_generation(project_generation, head_checkpoint_hash);
                 if topology.is_some() {
                     self.session_topology = topology;
                 }
@@ -653,10 +650,7 @@ impl SessionRuntime {
                     // Host saved at the exact same moment as a collaborator whose save arrived first.
                     self.pending_commit_hash = None;
                     self.suppress_auto_load_until_manual = true;
-                    self.session_generation = project_generation;
-                    if let Some(h) = head_checkpoint_hash {
-                        self.last_head_checkpoint_hash = Some(h);
-                    }
+                    self.enter_generation(project_generation, head_checkpoint_hash);
                     self.sync_phase = SyncPhase::OutOfStep {
                         reason: "A collaborator saved just before you — click Load Update to stay on the same beat (your local save is still safely on disk).".into(),
                     };
@@ -847,10 +841,7 @@ impl SessionRuntime {
                 head_checkpoint_hash,
                 topology,
             } => {
-                self.enter_generation(project_generation);
-                if let Some(h) = head_checkpoint_hash {
-                    self.last_head_checkpoint_hash = Some(h);
-                }
+                self.enter_generation(project_generation, head_checkpoint_hash);
                 if topology.is_some() {
                     self.session_topology = topology;
                 }
@@ -957,6 +948,13 @@ impl SessionRuntime {
                     self.view.lock().unwrap().push_log(
                         "Ignored diverged simultaneous checkpoint to prevent project swap.",
                     );
+                    (self.repaint)();
+                    return;
+                }
+                if self.session_heads.is_superseded(&new_hash) {
+                    self.view.lock().unwrap().push_log(format!(
+                        "Skipped project update \"{summary}\": a newer one already replaced it."
+                    ));
                     (self.repaint)();
                     return;
                 }
@@ -1075,7 +1073,7 @@ impl SessionRuntime {
                 self.local_offered_chunks.clear();
                 self.last_synced_notes.clear();
                 self.last_shared_flp_hash = None;
-                self.last_head_checkpoint_hash = None;
+                self.session_heads.clear();
                 self.pending_commit_hash = None;
                 self.suppress_auto_load_until_manual = false;
                 self.last_seen_flp_mtime = None;
@@ -1271,7 +1269,10 @@ impl SessionRuntime {
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let init_ops = client.initial_ops.clone();
                 let init_notes = client.initial_notes.clone();
-                self.last_head_checkpoint_hash = client.initial_head_checkpoint_hash;
+                self.session_heads.clear();
+                if let Some(head) = client.initial_head_checkpoint_hash {
+                    self.session_heads.announce(head);
+                }
                 self.pending_commit_hash = None;
                 self.suppress_auto_load_until_manual = false;
                 self.session_generation = client.initial_project_generation;
