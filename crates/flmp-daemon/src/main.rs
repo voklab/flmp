@@ -531,7 +531,8 @@ async fn run_host_loop(
                     BridgeEvent::LocalPianoRollDirty { .. }
                     | BridgeEvent::LocalTopology(_)
                     | BridgeEvent::LocalStructureDirty { .. }
-                    | BridgeEvent::ProjectLoaded { .. } => {}
+                    | BridgeEvent::ProjectLoaded { .. }
+                    | BridgeEvent::LocalRecording(_) => {}
                 }
             }
             Some(hevt) = host.evt_rx.recv() => {
@@ -655,7 +656,8 @@ async fn run_client_loop(
                     BridgeEvent::LocalPianoRollDirty { .. }
                     | BridgeEvent::LocalTopology(_)
                     | BridgeEvent::LocalStructureDirty { .. }
-                    | BridgeEvent::ProjectLoaded { .. } => {}
+                    | BridgeEvent::ProjectLoaded { .. }
+                    | BridgeEvent::LocalRecording(_) => {}
                 }
             }
             Some(cevt) = client.evt_rx.recv() => {

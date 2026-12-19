@@ -46,6 +46,7 @@ MSG_HINT_MESSAGE = 0x0C
 MSG_TRIGGER_SAVE = 0x0D
 MSG_PROJECT_LOADED = 0x0E
 MSG_CANCEL_SAVE = 0x0F
+MSG_RECORDING_STATE = 0x10
 
 FLAG_NEEDS_ACK = 0x01
 
@@ -127,6 +128,7 @@ PLUGIN_SCAN_CHUNK = 48
 PIANO_ROLL_DEBOUNCE_S = 0.65
 NOTE_SYNC_SUPPRESS_S = 1.40
 TOPOLOGY_POLL_INTERVAL_S = 0.55
+RECORDING_REPEAT_S = 2.0
 MAX_MIXER_TOPOLOGY_TRACKS = 64
 # Plugin windows first: they are the most specific answer to "where is this producer".
 PRESENCE_WINDOWS = (
@@ -184,6 +186,8 @@ _note_trigger = None  # dict: {stage, pattern, channel, downs, requested_at}
 _piano_roll_dirty = {}  # (pat, ch) -> last_edit_mono
 _note_sync_suppress_until = 0.0
 _pending_save = None  # FPT_Save / FPT_SaveNew the daemon asked for, held while FL cannot take it
+_last_take_reported = None  # recording state the daemon was last told
+_last_take_sent = 0.0
 
 # Live structural topology tracking (detects added/removed plugins, FX slots, samples & Playlist edits)
 _last_topology = None  # (ch_count, fx_count, topo_hash)
@@ -740,6 +744,25 @@ def _is_recording():
         return bool(hasattr(transport, "isRecording") and transport.isRecording())
     except Exception:
         return False
+
+
+def _is_recording_a_take():
+    """Record armed and the transport running or counting in. Armed alone records nothing."""
+    try:
+        return _is_recording() and int(transport.isPlaying()) != midi.PM_Stopped
+    except Exception:
+        return False
+
+
+def _check_recording(now):
+    """Report the recording state on change, and repeat it for a daemon that missed it."""
+    global _last_take_reported, _last_take_sent
+    taking = _is_recording_a_take()
+    changed = taking != _last_take_reported
+    if changed or now - _last_take_sent >= RECORDING_REPEAT_S:
+        _last_take_reported = taking
+        _last_take_sent = now
+        _send_sysex(MSG_RECORDING_STATE, bytes((int(taking),)), reliable=changed)
 
 
 # ---- Change detection & echo suppression ----
@@ -1549,5 +1572,6 @@ def OnIdle():
     _scan_tempo()
     _check_topology_and_playlist(now)
     _check_presence(now)
+    _check_recording(now)
     _flush_outbound(now)
     _retransmit_in_flight(now)

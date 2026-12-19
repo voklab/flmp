@@ -66,6 +66,7 @@ pub enum SysExMsgType {
     TriggerSave = 0x0D,
     ProjectLoaded = 0x0E,
     CancelSave = 0x0F,
+    RecordingState = 0x10,
 }
 
 impl SysExMsgType {
@@ -86,6 +87,7 @@ impl SysExMsgType {
             0x0D => Ok(Self::TriggerSave),
             0x0E => Ok(Self::ProjectLoaded),
             0x0F => Ok(Self::CancelSave),
+            0x10 => Ok(Self::RecordingState),
             other => Err(SysExError::UnknownMsgType(other)),
         }
     }
@@ -157,6 +159,10 @@ pub enum SysExMessage {
     },
     /// Drops a save the controller still holds for a moment FL Studio can take it.
     CancelSave,
+    /// FL Studio started or stopped recording a take (record armed and transport running).
+    RecordingState {
+        recording: bool,
+    },
 }
 
 /// CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF). Identical algorithm implemented in Python.
@@ -539,6 +545,9 @@ impl SysExMessage {
                 (SysExMsgType::ProjectLoaded, p)
             }
             SysExMessage::CancelSave => (SysExMsgType::CancelSave, Vec::new()),
+            SysExMessage::RecordingState { recording } => {
+                (SysExMsgType::RecordingState, vec![u8::from(*recording)])
+            }
         }
     }
 
@@ -685,6 +694,14 @@ impl SysExMessage {
                 })
             }
             SysExMsgType::CancelSave => Ok(SysExMessage::CancelSave),
+            SysExMsgType::RecordingState => {
+                if p.is_empty() {
+                    return Err(SysExError::MalformedPayload("recording state empty"));
+                }
+                Ok(SysExMessage::RecordingState {
+                    recording: p[0] != 0,
+                })
+            }
         }
     }
 }
@@ -763,6 +780,26 @@ mod tests {
             SysExMessage::from_frame(&parsed).unwrap(),
             SysExMessage::CancelSave
         );
+    }
+
+    #[test]
+    fn recording_state_roundtrips_under_the_id_the_controller_script_uses() {
+        let msg = SysExMessage::RecordingState { recording: true };
+        let (msg_type, payload) = msg.to_frame_parts();
+        let wire = SysExFrame {
+            msg_type,
+            seq: 8,
+            ack: 0,
+            flags: FLAG_NEEDS_ACK,
+            payload,
+        }
+        .encode();
+
+        let parsed = SysExFrame::decode(&wire).unwrap();
+
+        // `MSG_RECORDING_STATE` in scripts/fl_controller/device_FLMP.py.
+        assert_eq!(parsed.msg_type as u8, 0x10);
+        assert_eq!(SysExMessage::from_frame(&parsed).unwrap(), msg);
     }
 
     #[test]

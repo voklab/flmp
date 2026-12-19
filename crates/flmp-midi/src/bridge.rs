@@ -55,6 +55,8 @@ pub enum BridgeEvent {
         ok: bool,
         topology: TopologySummary,
     },
+    /// FL Studio started or stopped recording a take.
+    LocalRecording(bool),
 }
 
 /// Commands sent from the daemon core to the local FL Studio bridge.
@@ -339,6 +341,9 @@ pub fn spawn_live_midi_bridge(
                                             ok,
                                             topology,
                                         });
+                                    }
+                                    Ok(SysExMessage::RecordingState { recording }) => {
+                                        let _ = evt_tx.send(BridgeEvent::LocalRecording(recording));
                                     }
                                     Ok(_) => {}
                                     Err(err) => {

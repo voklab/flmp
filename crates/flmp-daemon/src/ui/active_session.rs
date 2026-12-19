@@ -364,7 +364,8 @@ impl FlmpApp {
                     } else {
                         "New Sounds Ready to Load"
                     },
-                    None,
+                    (snap.fl_connected && snap.fl_recording)
+                        .then_some("Waits while you record. Loads when the take ends."),
                 );
                 for item in &snap.quarantined_checkpoints {
                     let author_id = item.author_id;

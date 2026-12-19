@@ -79,6 +79,9 @@ impl SessionRuntime {
                 }
                 (self.repaint)();
             }
+            BridgeEvent::LocalRecording(recording) => {
+                self.view.lock().unwrap().fl_recording = recording;
+            }
             BridgeEvent::FlDisconnected => {
                 let mut v = self.view.lock().unwrap();
                 v.fl_connected = false;

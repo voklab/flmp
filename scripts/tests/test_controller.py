@@ -73,6 +73,9 @@ def install_fl_mocks():
     midi.VER_Major = 0
     midi.VER_Minor = 1
     midi.VER_Release = 2
+    midi.PM_Stopped = 0
+    midi.PM_Playing = 1
+    midi.PM_Precount = 2
     midi.PL_Start = 0
     midi.PL_LoadOk = 100
     midi.PL_LoadError = 101
@@ -792,6 +795,39 @@ class ControllerTests(unittest.TestCase):
 
         ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_TRIGGER_SAVE, b"\x00", 4, 1, ctrl.FLAG_NEEDS_ACK)))
         self.assertEqual(state["menu_events"].count(save), 1, "a save requested after the cancel still runs")
+
+    def test_reports_a_take_only_while_record_is_armed_and_the_transport_runs(self):
+        ctrl, state = install_fl_mocks()
+        midi = sys.modules["midi"]
+        transport = sys.modules["transport"]
+        transport.isRecording = lambda: True
+        transport.isPlaying = lambda: midi.PM_Stopped
+        ctrl.OnInit()
+        ctrl.OnSysEx(FakeEvent(ctrl.build_frame(ctrl.MSG_REQUEST_FULL_SYNC, b"", 1, 0, ctrl.FLAG_NEEDS_ACK)))
+
+        def reported():
+            frames = [ctrl.parse_frame(w) for w in state["sysex_out"]]
+            return [bool(f[4][0]) for f in frames if f[0] == ctrl.MSG_RECORDING_STATE]
+
+        ctrl.OnIdle()
+        self.assertEqual(reported(), [False], "record armed with a stopped transport records nothing")
+
+        transport.isPlaying = lambda: midi.PM_Precount
+        ctrl.OnIdle()
+        ctrl.OnIdle()
+        self.assertEqual(reported(), [False, True])
+
+        transport.isPlaying = lambda: midi.PM_Playing
+        ctrl.OnIdle()
+        self.assertEqual(reported(), [False, True])
+
+        transport.isRecording = lambda: False
+        ctrl.OnIdle()
+        self.assertEqual(reported(), [False, True, False])
+
+        # The state is repeated so a daemon that restarted or missed a frame catches up.
+        ctrl._check_recording(ctrl.time.monotonic() + ctrl.RECORDING_REPEAT_S)
+        self.assertEqual(reported(), [False, True, False, False])
 
     def test_presence_reports_focused_window_not_ambiguous_form_id(self):
         ctrl, state = install_fl_mocks()

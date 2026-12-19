@@ -203,6 +203,9 @@ pub struct SessionView {
     pub loopback_ready: bool,
     pub fl_running: bool,
     pub fl_connected: bool,
+    /// FL Studio last reported recording a take: record is armed and the transport runs or
+    /// counts in. Only meaningful while `fl_connected`.
+    pub fl_recording: bool,
     pub fl_version: Option<String>,
     pub fl_channels: u16,
     pub fl_mixer_tracks: u16,
@@ -253,6 +256,7 @@ impl Default for SessionView {
             loopback_ready: false,
             fl_running: false,
             fl_connected: false,
+            fl_recording: false,
             fl_version: None,
             fl_channels: 0,
             fl_mixer_tracks: 0,
@@ -382,7 +386,8 @@ impl SessionView {
     }
 
     /// The received update that may load without a click, if any. A first join takes the
-    /// host's project whatever the settings say.
+    /// host's project whatever the settings say. Nothing loads while a take is recorded:
+    /// reloading the project would throw the take away.
     fn auto_load_candidate(
         &self,
         first_join: bool,
@@ -391,7 +396,8 @@ impl SessionView {
     ) -> Option<&PendingCheckpointUi> {
         let mid_session =
             self.auto_load_updates && !held_for_manual_load && self.local_structure_dirty.is_none();
-        if !first_join && !mid_session {
+        let recording = self.fl_connected && self.fl_recording;
+        if recording || (!first_join && !mid_session) {
             return None;
         }
         self.quarantined_checkpoints.iter().rev().find(|item| {
@@ -900,6 +906,26 @@ mod tests {
         let chosen = view.auto_load_candidate(false, false, Some(head));
 
         assert_eq!(chosen.map(|update| update.quarantined.hash), Some(head));
+    }
+
+    #[test]
+    fn no_update_loads_by_itself_while_fl_studio_records_a_take() {
+        let head = [0xB0; 32];
+        let mut view = SessionView::default();
+        view.quarantined_checkpoints.push(ready_update(head));
+        view.fl_connected = true;
+        view.fl_recording = true;
+
+        assert!(view.auto_load_candidate(false, false, Some(head)).is_none());
+        assert!(view.auto_load_candidate(true, false, Some(head)).is_none());
+
+        view.fl_recording = false;
+        assert!(view.auto_load_candidate(false, false, Some(head)).is_some());
+
+        // A report from an FL Studio that has since gone away holds nothing back.
+        view.fl_recording = true;
+        view.fl_connected = false;
+        assert!(view.auto_load_candidate(false, false, Some(head)).is_some());
     }
 
     #[test]
