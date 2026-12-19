@@ -380,6 +380,29 @@ impl SessionView {
             AutoSyncStep::Wait
         }
     }
+
+    /// The received update that may load without a click, if any. A first join takes the
+    /// host's project whatever the settings say.
+    fn auto_load_candidate(
+        &self,
+        first_join: bool,
+        held_for_manual_load: bool,
+        head: Option<[u8; 32]>,
+    ) -> Option<&PendingCheckpointUi> {
+        let mid_session = self.auto_load_updates
+            && !held_for_manual_load
+            && self.local_structure_dirty.is_none()
+            && self.pending_notes.is_empty();
+        if !first_join && !mid_session {
+            return None;
+        }
+        self.quarantined_checkpoints.iter().rev().find(|item| {
+            let is_head = head.is_none_or(|h| h == item.quarantined.hash);
+            item.inspection_ok
+                && item.all_bundled_samples_ready()
+                && (first_join || (!item.is_fork && is_head))
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -265,46 +265,32 @@ impl SessionRuntime {
 
         let action = {
             let v = self.view.lock().unwrap();
-            let allow_mid_session = v.auto_load_updates
-                && !self.suppress_auto_load_until_manual
-                && v.local_structure_dirty.is_none()
-                && v.pending_notes.is_empty();
-            if !is_first_join_inherit && !allow_mid_session {
+            let Some(item) = v.auto_load_candidate(
+                is_first_join_inherit,
+                self.suppress_auto_load_until_manual,
+                self.last_head_checkpoint_hash,
+            ) else {
                 return;
-            }
+            };
             if !is_first_join_inherit && is_mouse_button_down() {
                 return;
             }
-            v.quarantined_checkpoints
-                .iter()
-                .rev()
-                .find(|item| {
-                    let matches_head = self.last_head_checkpoint_hash.is_none()
-                        || Some(item.quarantined.hash) == self.last_head_checkpoint_hash;
-                    item.inspection_ok
-                        && item.all_bundled_samples_ready()
-                        && (is_first_join_inherit || (!item.is_fork && matches_head))
-                })
-                .map(|item| {
-                    let dest_path = v.active_project_path.as_ref().map(|linked| {
-                        flmp_assets::delta::versioned_checkpoint_path(
-                            linked,
-                            item.quarantined.checkpoint_rev,
-                            &item.quarantined.hash,
-                        )
-                    });
-                    UiAction::ApproveCheckpoint {
-                        author_id: item.author_id,
-                        checkpoint_rev: item.quarantined.checkpoint_rev,
-                        expected_hash: item.quarantined.hash,
-                        dest_path,
-                        open_in_fl: true,
-                    }
-                })
+            let dest_path = v.active_project_path.as_ref().map(|linked| {
+                flmp_assets::delta::versioned_checkpoint_path(
+                    linked,
+                    item.quarantined.checkpoint_rev,
+                    &item.quarantined.hash,
+                )
+            });
+            UiAction::ApproveCheckpoint {
+                author_id: item.author_id,
+                checkpoint_rev: item.quarantined.checkpoint_rev,
+                expected_hash: item.quarantined.hash,
+                dest_path,
+                open_in_fl: true,
+            }
         };
-        if let Some(act) = action {
-            let _ = self.self_tx.send(act);
-        }
+        let _ = self.self_tx.send(action);
     }
 
     fn handle_flp_watch_tick(&mut self) {
