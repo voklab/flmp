@@ -3,6 +3,16 @@
 The FLMP app shows this list under "What's new". Each release is a `## <version>` heading
 followed by `- ` bullets, newest first.
 
+## 0.3.7
+- Added: FL Studio's hint bar says where a collaborator moved to, for example "Alex: Piano Roll • Verse • Serum 2".
+- Added: this "What's new" list. It opens once after an update and from the button at the bottom of the app.
+- Added: a notice when a received project was saved with a newer FL Studio than yours.
+- Fixed: the first notes written into an empty pattern now reach the other side.
+- Fixed: note sync no longer opens the Randomized Arpeggiator in a freshly started FL Studio.
+- Fixed: a save requested while FL Studio has a menu open or is recording runs once FL Studio is free instead of being dropped.
+- Fixed: an auto-save that came due while notes or a project update were pending is no longer lost.
+- Fixed: note sync cannot send its menu keys into a plugin window, and stops when another project loads.
+
 ## 0.3.6
 - Changed: new plugins, Mixer effects and samples sync hands-free on Windows and macOS.
 - Fixed: live edits no longer drift after a project update.
